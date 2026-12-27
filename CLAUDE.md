@@ -116,7 +116,8 @@ parses its output.
     - The CLI note still says "about 1 frame a second".
   - mps-sdpa 0.2.0 gives NaN on the M2 Max ("kiyo-ltx produced invalid values (NaN)"). It also prints "Failed to
     import MPS module", which comes from MPSGraph's MPS→ANE conversion. On the M5 Max it works, but it is no faster
-    at 768×768. Uninstall it on the M2 (`uv pip uninstall --python .venv/bin/python mps-sdpa`).
+    at 768×768. So `ltx._mps_sdpa_off` turns it off on MPS by clearing ltx_core's `attention._mps_sdpa_opt` before
+    the transformer is built. The log says "torch SDPA attention on the Apple GPU". `KUKKIRI_MPS_SDPA=1` uses it again.
 - The GUI on a Mac also hides the "Shut down" when-done action, VR, GPU memory and GPU time.
 - kiyo-ltx on MPS (0.19.8): the whole int8 transformer stays resident on the GPU (about 13.4 GB + VAE 1.45 GB), and
   `torch._weight_int8pack_mm` does the matmuls. The LoRA is merged into the int8 weights by requantising. There is no

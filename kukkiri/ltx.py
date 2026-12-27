@@ -460,11 +460,26 @@ def _dequantize(state: dict) -> None:
         state[w] = (state[w].float() * state.pop(sc)[:, None]).to(torch.bfloat16)
 
 
+def _mps_sdpa_off(device: torch.device) -> bool:
+    if device.type != "mps" or os.environ.get("KUKKIRI_MPS_SDPA") == "1":
+        return False
+    import ltx_core.model.transformer.attention as attention
+
+    if attention._mps_sdpa_opt is None:
+        return False
+    attention._mps_sdpa_opt = None
+    attention.automatic_attention.cache_clear()
+    attention.automatic_masked_attention.cache_clear()
+    logger.info("kiyo-ltx: torch SDPA attention on the Apple GPU (mps-sdpa gives NaN on some Macs; KUKKIRI_MPS_SDPA=1 uses it)")
+    return True
+
+
 def _load_transformer(path: Path, device: torch.device, keep: int | None = None,
                       adapter: tuple[Path, float] | None = None, mapped: bool = False) -> torch.nn.Module:
     from ltx_core.model.transformer import LTXVideoOnlyModelConfigurator
     from ltx_core.model.transformer.model import X0Model
 
+    _mps_sdpa_off(device)
     with open(path, "rb") as f:
         meta = _header(f)[1]
     with torch.device("meta"):
