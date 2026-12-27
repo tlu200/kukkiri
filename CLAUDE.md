@@ -45,10 +45,12 @@ distributed fork must use another name and logo).
   `$LTX` is the LTX-2 archive URL in README "Mac".
   - The pinned `av==18.1.0` has been yanked upstream on PyPI (double free when decoding audio with custom channel
     layouts; 18.1.1 fixes it).
-  - The kiyo-ltx weights (about 16–17 GB) are not downloaded yet. The first `restore --model kiyo-ltx-v1.2`
-    downloads them, or run `kukkiri download-weights --model kiyo-ltx-v1.2`.
-  - Because of `--no-deps`, ltx-core's declared darwin dependency `mps-sdpa` is **not installed**. Without it,
-    ltx_core falls back to torch SDPA. Install it on purpose, and measure the effect when you do.
+  - The kiyo-ltx-v1.2 weights (about 16 GB) are downloaded: the LTX base is in `~/.cache/kukkiri/weights/shared/`,
+    the LoRA, restorer and detector in `.../ltx-v1.2/`. Inside Claude Code the network sandbox blocks
+    `huggingface.co` (and the `*.hf.co` redirects), so run `kukkiri download-weights` in a normal terminal.
+  - `--no-deps` skips ltx-core's darwin dependency `mps-sdpa`, so it was installed separately
+    (`uv pip install mps-sdpa`, 0.2.0). ltx_core then uses MPS-SDPA attention, and torch SDPA without it. At a
+    768×768 region the two are equally fast; mps-sdpa uses about 1 GB more.
 - ffmpeg comes from Homebrew (`/opt/homebrew/bin/ffmpeg`, 8.x).
 - Weights download on first use to `~/.cache/kukkiri/weights/<version>`, or `KUKKIRI_WEIGHTS`. Logs go to
   `~/.cache/kukkiri/logs` (the last 30 are kept).
@@ -107,7 +109,8 @@ parses its output.
 - kiyo-ltx:
   - CLI only. The GUI drops LTX models and LTX sliders when `gui.MAC` is True.
   - Refused below 36 GB RAM. No `--full-frame` and no `--vr`. Staged mode and resident blocks are off on MPS.
-  - About 1 fps.
+  - Measured on the M5 Max 48 GB (8 s 768×768 clip): about 1.6 fps, about 40 s per 96-frame window, 25 GB peak
+    footprint, quality on par with upstream's output. The CLI note still says "about 1 frame a second".
 - The GUI on a Mac also hides the "Shut down" when-done action, VR, GPU memory and GPU time.
 - kiyo-ltx on MPS (0.19.8): the whole int8 transformer stays resident on the GPU (about 13.4 GB + VAE 1.45 GB), and
   `torch._weight_int8pack_mm` does the matmuls. The LoRA is merged into the int8 weights by requantising. There is no
