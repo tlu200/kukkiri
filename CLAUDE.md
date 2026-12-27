@@ -12,6 +12,18 @@ Upstream targets NVIDIA first, then AMD and Windows. The Mac is the "experimenta
 - There is no rebranding requirement.
 - The only constraint on the NVIDIA, AMD and Windows paths is to keep `git merge upstream/main` manageable.
 
+**Branches.**
+
+- `main` mirrors upstream.
+- Fork work goes on `mac`.
+- To sync, merge `upstream/main` into `main`, then merge `main` into `mac`.
+
+**Task board.** [TASKS.md](TASKS.md) is local and untracked (excluded with `.git/info/exclude`).
+
+- Read it at the start of a session.
+- Update it when a task starts, finishes or is found: change its status, add new tasks, and move done ones to "Done"
+  with the date.
+
 kukkiri restores mosaic-censored video, and `add-mosaic` does the reverse. It is a streaming pipeline: decode, then
 detect (RF-DETR segmentation), track, restore, blend, then encode and mux with audio and subtitles. Restoration uses
 BasicVSR++ ("kiyo") or an LTX-2.5 22B LoRA ("kiyo-ltx"). Licence is GPL-3.0-only (see CONTRIBUTING.md: a
