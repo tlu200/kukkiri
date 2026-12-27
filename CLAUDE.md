@@ -109,8 +109,14 @@ parses its output.
 - kiyo-ltx:
   - CLI only. The GUI drops LTX models and LTX sliders when `gui.MAC` is True.
   - Refused below 36 GB RAM. No `--full-frame` and no `--vr`. Staged mode and resident blocks are off on MPS.
-  - Measured on the M5 Max 48 GB (8 s 768×768 clip): about 1.6 fps, about 40 s per 96-frame window, 25 GB peak
-    footprint, quality on par with upstream's output. The CLI note still says "about 1 frame a second".
+  - Measured on an 8 s 768×768 clip (torch SDPA), with quality on par with upstream's output on both machines and
+    about 25 GB peak footprint:
+    - M5 Max 48 GB: about 1.6 fps, about 40 s per 96-frame window (122 s remaster).
+    - M2 Max 64 GB: about 0.27 fps, 200–300 s per window (714 s remaster), so about 5.8× slower.
+    - The CLI note still says "about 1 frame a second".
+  - mps-sdpa 0.2.0 gives NaN on the M2 Max ("kiyo-ltx produced invalid values (NaN)"). It also prints "Failed to
+    import MPS module", which comes from MPSGraph's MPS→ANE conversion. On the M5 Max it works, but it is no faster
+    at 768×768. Uninstall it on the M2 (`uv pip uninstall --python .venv/bin/python mps-sdpa`).
 - The GUI on a Mac also hides the "Shut down" when-done action, VR, GPU memory and GPU time.
 - kiyo-ltx on MPS (0.19.8): the whole int8 transformer stays resident on the GPU (about 13.4 GB + VAE 1.45 GB), and
   `torch._weight_int8pack_mm` does the matmuls. The LoRA is merged into the int8 weights by requantising. There is no
@@ -119,12 +125,15 @@ parses its output.
   - Pinned-host-memory code in `ltx.py` (`_HostPark.release`) calls `torch._C._host_emptyCache`, which is a
     CUDA-only binding. It does not exist in macOS torch builds. `buffered` asserts that CUDA is present. These are
     reached only on the parked/mapped paths, which are off on MPS by default, so the gap is latent.
-  - The stall watchdog (`KUKKIRI_STALL_S`, 900 s) may kill slow LTX clips. Use `KUKKIRI_STALL_S=3600` until this
-    is fixed.
+  - The stall watchdog (`KUKKIRI_STALL_S`, 900 s) may kill slow LTX clips. On the M2 Max a 768×768 window already
+    takes up to about 300 s, so larger regions will go past 900 s. Use `KUKKIRI_STALL_S=3600` until this is fixed.
   - `kukkiri check --model kiyo-ltx-*` reports "needs an NVIDIA or AMD GPU" on a Mac (`cli._check`). It was not
     updated for the 0.19.7/0.19.8 Mac gate in `_restore`. `restore` itself is allowed.
-- Problems seen on another machine will be brought into a later session. Start from that run's log in
-  `~/.cache/kukkiri/logs`.
+  - On the M2 Max, earlier kiyo-ltx runs failed with `MPS command buffer execution failed: Impacting Interactivity
+    (kIOGPUCommandBufferCallbackErrorImpactingInteractivity)`. These were a non-editable install with torch
+    2.16.0, and also the other Mac fork, on the full 2304×768 strawberry video. macOS kills a GPU command buffer that
+    holds the GPU too long while the display needs it. A clean clone with torch 2.14.0 under `caffeinate -i` ran
+    through. Not yet clear which difference matters.
 
 ## Conventions
 
