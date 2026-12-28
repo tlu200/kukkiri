@@ -34,7 +34,7 @@ distributed fork must use another name and logo).
 
 ## Dev environment (macOS)
 
-- `.venv/` was created with Python 3.13 from uv (the system `python3` on this machine is 3.8, which is too old).
+- `.venv/` was created by uv from Homebrew's Python 3.13 (the system `python3` on this machine is 3.8, which is too old).
   Use `.venv/bin/python`, or run `source .venv/bin/activate`.
 - Install: `uv pip install --python .venv/bin/python -e ".[gui]" pytest pip "torch==2.14.0" "torchvision==0.29.0"`
   - Editable install. torch is pinned to the version upstream ships (packaging/linux/requirements-torch.txt).
@@ -60,6 +60,11 @@ distributed fork must use another name and logo).
   `~/.cache/kukkiri/logs` (the last 30 are kept).
 - Run: `.venv/bin/kukkiri restore in.mp4 -o out.mp4`, `kukkiri check`, `kukkiri-gui` (PySide6), or
   `python -m kukkiri ...`.
+- Double-click launcher: `packaging/macos/make-app.sh` builds `~/Applications/Kukkiri.app` (Dock, Spotlight). The GUI's
+  output goes to `~/Library/Logs/kukkiri-gui.log`, and it sets `KUKKIRI_STALL_S=3600` unless already set. A small
+  compiled launcher embeds the venv's Python, so the app shows up as "Kukkiri" with one Dock icon (run through
+  `kukkiri-gui`, the framework Python re-execs into its own Python.app and shows up as "Python"). Run it again after
+  moving the checkout or changing the venv's Python. `packaging/macos/kukkiri-gui.command` runs the GUI in Terminal.
 - There is no linter or formatter config and no CI. Match the surrounding style: long lines (about 120 or more), type
   hints, `from __future__ import annotations`, few comments.
 
