@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import sys
+import time
 import warnings
 from pathlib import Path
 
@@ -409,6 +410,31 @@ def _stream_blocks(blocks: torch.nn.ModuleList, keep: int, device: torch.device)
     torch.cuda.empty_cache()
 
 
+class _Phases:
+
+    def __init__(self, device: torch.device) -> None:
+        self.on = bool(os.environ.get("KUKKIRI_TIMING"))
+        self.device, self.parts, self.t = device, [], time.perf_counter()
+
+    def mark(self, name: str) -> None:
+        if not self.on:
+            return
+        if self.device.type == "mps":
+            torch.mps.synchronize()
+        elif self.device.type == "cuda":
+            torch.cuda.synchronize(self.device)
+        t = time.perf_counter()
+        self.parts.append((name, t - self.t))
+        self.t = t
+
+    def report(self, what: str) -> None:
+        if not self.on or not self.parts:
+            return
+        gpu = f", GPU {torch.mps.driver_allocated_memory() / 2**30:.1f} GB" if self.device.type == "mps" else ""
+        logger.info(f"kiyo-ltx timing: {what}: " + ", ".join(f"{n} {s:.2f} s" for n, s in self.parts)
+                    + f", total {sum(s for _, s in self.parts):.1f} s{gpu}")
+
+
 def _merge_adapter(state: dict, adapter: Path, extra: float, device: torch.device, unmerged: dict | None = None) -> None:
     if not Path(adapter).is_file():
         raise RuntimeError(f"the kiyo-ltx adapter is missing ({adapter}); it downloads with the model or --ltx-strength")
@@ -484,6 +510,7 @@ def _load_transformer(path: Path, device: torch.device, keep: int | None = None,
     from ltx_core.model.transformer.model import X0Model
 
     _mps_sdpa_off(device)
+    phases = _Phases(device)
     with open(path, "rb") as f:
         meta = _header(f)[1]
     with torch.device("meta"):
@@ -500,9 +527,11 @@ def _load_transformer(path: Path, device: torch.device, keep: int | None = None,
         loaded = _read_to_device(path, device, on_host, mapped)
     state = {k.removeprefix(PREFIX): v for k, v in loaded.items()}
     del loaded
+    phases.mark("read")
     unmerged: dict = {}
     if adapter is not None:
         _merge_adapter(state, adapter[0], adapter[1], device, unmerged if mapped else None)
+        phases.mark("adapter")
     if not mapped and _nvfp4(device):
         _to_nvfp4(state, device)
         logger.info("kiyo-ltx: 4-bit weights (NVFP4)")
@@ -524,6 +553,8 @@ def _load_transformer(path: Path, device: torch.device, keep: int | None = None,
     for t in list(model.parameters()) + list(model.buffers()):
         if t.is_meta:
             raise RuntimeError("transformer tensor missing from the weights file")
+    phases.mark("build")
+    phases.report("transformer load")
     return X0Model(model).eval()
 
 
@@ -868,11 +899,10 @@ class LtxRestorer:
         from ltx_pipelines.utils.samplers import _step_state
         from ltx_pipelines.utils.types import ModalitySpec
 
-        import time
-
         from kukkiri import health
 
         t0 = time.time()
+        phases = _Phases(self.device)
         x = crops if isinstance(crops, torch.Tensor) else torch.from_numpy(np.ascontiguousarray(crops))
         x = x.to(self.device).flip(-1)
         n, h, w = x.shape[:3]
@@ -891,6 +921,7 @@ class LtxRestorer:
                 y = lead if isinstance(lead, torch.Tensor) else torch.from_numpy(np.ascontiguousarray(lead))
                 y = (y.to(self.device).flip(-1).permute(3, 0, 1, 2)[None].float() / 127.5 - 1.0).to(self.vae_dtype)
                 conds.insert(0, VideoConditionByLatentIndex(self.encode(y).to(self.dtype), LEAD_STRENGTH, 0))
+        phases.mark("encode")
         if self.resident_blocks is not None:
             del video
             self._drain()
@@ -918,6 +949,7 @@ class LtxRestorer:
                 from kukkiri import mps_split
 
                 mps_split.check_step(state.latent, i)
+            phases.mark(f"step {i + 1}")
         out = tools.unpatchify(tools.clear_conditioning(state)).latent
         if not torch.isfinite(out).all():
             raise RuntimeError("kiyo-ltx produced invalid values (NaN): please report this with the log")
@@ -932,9 +964,12 @@ class LtxRestorer:
                 if not torch.isfinite(frames).all():
                     raise RuntimeError("kiyo-ltx produced invalid values (NaN): please report this with the log")
                 parts += [(part.float().clamp(0, 1) * 255 + 0.5).to(torch.uint8) for part in frames.split(CONVERT_FRAMES)]
+        phases.mark("decode")
         out = torch.cat(parts).flip(-1)
         self._drain()
         out = out.cpu().numpy()
+        phases.mark("to host")
+        phases.report(f"{n} frames at {h}x{w}" + (" (warming)" if getattr(self, "_warming", False) else ""))
         if self.resident_blocks is not None:
             del frames, parts
             torch.cuda.empty_cache()
