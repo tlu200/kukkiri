@@ -150,6 +150,12 @@ parses its output.
     falls back to the output checks. A bad window is retried up to `KUKKIRI_MPS_RETRIES` (2) times, with a warning
     that names the track and frames.
   - Not tried: running over ssh with the display asleep (`pmset displaysleepnow`), as a workaround.
+  - Not fixed yet on the M2 Max:
+    - Splitting stopped the aborts in the transformer, but not in the VAE.
+    - The M2's bf16 VAE is 8–10× slower than the M5's (encode about 110 s for a 512 window), while its transformer
+      is only 2.7× slower. Every abort there is in VAE encode or decode.
+    - `KUKKIRI_LTX_VAE_DTYPE=fp16|fp32` (MPS only) is being tested. On the M5 both give the same quality as bf16.
+      fp16 is about as fast; fp32's VAE is 5× slower.
 - Known Mac kiyo-ltx gaps found so far (not fixed yet):
   - Pinned-host-memory code in `ltx.py` (`_HostPark.release`) calls `torch._C._host_emptyCache`, which is a
     CUDA-only binding. It does not exist in macOS torch builds. `buffered` asserts that CUDA is present. These are
