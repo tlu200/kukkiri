@@ -122,14 +122,26 @@ parses its output.
   - Refused below 36 GB RAM. No `--full-frame` and no `--vr`. Staged mode and resident blocks are off on MPS.
   - Measured on an 8 s 768×768 clip (torch SDPA), with quality on par with upstream's output on both machines and
     about 25 GB peak footprint:
-    - M5 Max 48 GB: about 1.6 fps, about 40 s per 96-frame window (122 s remaster).
-    - M2 Max 64 GB, with the fp16 VAE: about 0.6 fps, about 133 s per window (312 s remaster), so about 2.5×
-      slower. With the bf16 VAE it was 200–300 s per window (714 s remaster).
+    - M5 Max 48 GB: about 1.6 fps (122–131 s remaster). The clip runs as 3 windows of 96, 96 and 24 frames; a
+      96-frame window takes 51–55 s: VAE encode about 12 s, 2 denoising steps of about 13.5 s, VAE decode about 12 s.
+    - M2 Max 64 GB, with the fp16 VAE: about 0.6 fps, about 133 s per window on average (312 s remaster), so about
+      2.5× slower. With the bf16 VAE it was 200–300 s per window (714 s remaster).
     - The CLI note still says "about 1 frame a second".
+  - `KUKKIRI_TIMING=1` logs one "kiyo-ltx timing:" line per window (encode, each step, decode, GPU memory) and one
+    for the transformer load (read about 7 s, int8 LoRA merge about 4 s). It synchronises the GPU between phases,
+    so it is off by default.
+  - Tried on the M5 Max and not adopted (same quality, no speed gain):
+    - LoRA kept unmerged in bf16 instead of requantised into the int8 weights: each step about 9 % slower, +0.3 GB,
+      PSNR unchanged.
+    - VAE memory format: the encoder runs channels_last_3d (the input is an NHWC permute), and the decoder switches
+      from channels_last_3d to NCDHW partway. Forcing every Conv3d to NCDHW or to channels_last_3d changed
+      nothing (within ±5 %).
+    - mps-sdpa at the 512 canvas: same speed, 1 GB less GPU memory (but NaN on the M2).
   - mps-sdpa 0.2.0 gives NaN on the M2 Max ("kiyo-ltx produced invalid values (NaN)"). It also prints "Failed to
     import MPS module", which comes from MPSGraph's MPS→ANE conversion. On the M5 Max it works, but it is no faster
-    at 768×768. So `ltx._mps_sdpa_off` turns it off on MPS by clearing ltx_core's `attention._mps_sdpa_opt` before
-    the transformer is built. The log says "torch SDPA attention on the Apple GPU". `KUKKIRI_MPS_SDPA=1` uses it again.
+    (kiyo-ltx always runs on a 512×512 canvas, whatever the region's size). So `ltx._mps_sdpa_off` turns it off on
+    MPS by clearing ltx_core's `attention._mps_sdpa_opt` before the transformer is built. The log says "torch SDPA
+    attention on the Apple GPU". `KUKKIRI_MPS_SDPA=1` uses it again.
 - The GUI on a Mac also hides the "Shut down" when-done action, VR, GPU memory and GPU time.
 - kiyo-ltx on MPS (0.19.8): the whole int8 transformer stays resident on the GPU (about 13.4 GB + VAE 1.45 GB), and
   `torch._weight_int8pack_mm` does the matmuls. The LoRA is merged into the int8 weights by requantising. There is no
