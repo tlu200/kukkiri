@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -32,6 +33,29 @@ LOG_GRACE_S = 0.5
 
 _event = None
 _wait: tuple[bool, float] | None = None
+
+
+VAE_DTYPES = {"bf16": torch.bfloat16, "fp16": torch.float16, "fp32": torch.float32}
+
+
+def _chip() -> str:
+    try:
+        return subprocess.run(["sysctl", "-n", "machdep.cpu.brand_string"], capture_output=True, text=True, timeout=5).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def vae_dtype() -> tuple[torch.dtype, str]:
+    # The M1 and M2 GPUs have no native bf16: there the LTX VAE runs 4x slower in bf16 than in fp16, and its long
+    # convolutions are what macOS aborts. fp16 (with fp32 norms) gives the same output there and on an M5 Max.
+    name = os.environ.get("KUKKIRI_LTX_VAE_DTYPE", "").lower()
+    if name in VAE_DTYPES:
+        return VAE_DTYPES[name], f"KUKKIRI_LTX_VAE_DTYPE={name}"
+    chip = _chip()
+    m = re.match(r"Apple M(\d+)", chip)
+    if m and int(m.group(1)) <= 2:
+        return torch.float16, f"{chip} has no native bf16"
+    return torch.bfloat16, ""
 
 
 def scale() -> float:

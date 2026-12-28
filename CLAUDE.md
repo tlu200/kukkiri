@@ -150,12 +150,15 @@ parses its output.
     falls back to the output checks. A bad window is retried up to `KUKKIRI_MPS_RETRIES` (2) times, with a warning
     that names the track and frames.
   - Not tried: running over ssh with the display asleep (`pmset displaysleepnow`), as a workaround.
-  - Not fixed yet on the M2 Max:
+  - On the M2 Max (fix chosen, acceptance with the display on still pending):
     - Splitting stopped the aborts in the transformer, but not in the VAE.
-    - The M2's bf16 VAE is 8–10× slower than the M5's (encode about 110 s for a 512 window), while its transformer
-      is only 2.7× slower. Every abort there is in VAE encode or decode.
-    - `KUKKIRI_LTX_VAE_DTYPE=fp16|fp32` (MPS only) is being tested. On the M5 both give the same quality as bf16.
-      fp16 is about as fast; fp32's VAE is 5× slower.
+    - The M1/M2 GPU has no native bf16. The M2's bf16 VAE is 8–10× slower than the M5's (encode about 120 s for a
+      512 window); even fp32 is faster. Every abort there is in VAE encode or decode.
+    - So `mps_split.vae_dtype()` makes the VAE **fp16 on an M1/M2** (from `sysctl machdep.cpu.brand_string`), and
+      bf16 on later chips. With fp16 the M2 window drops from 316 to 130 s, with no aborts and the M5's quality.
+      `KUKKIRI_LTX_VAE_DTYPE=bf16|fp16|fp32` (MPS only) overrides it. On the M5, fp16 and fp32 give the same
+      quality as bf16; fp16 is about 15 % slower there, fp32's VAE 5×.
+    - With the display off (monitor power button), bf16 aborts fall from about 10 per window to about 1.
 - Known Mac kiyo-ltx gaps found so far (not fixed yet):
   - Pinned-host-memory code in `ltx.py` (`_HostPark.release`) calls `torch._C._host_emptyCache`, which is a
     CUDA-only binding. It does not exist in macOS torch builds. `buffered` asserts that CUDA is present. These are

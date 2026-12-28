@@ -232,3 +232,22 @@ def test_abort_watch_reports_failure():
     assert not w.start()
     assert "sandboxed" in w.why
     assert w.since(0, grace=0) is None
+
+
+@pytest.mark.parametrize("chip,env,want", [
+    ("Apple M1 Pro", "", torch.float16),
+    ("Apple M2 Max", "", torch.float16),
+    ("Apple M3", "", torch.bfloat16),
+    ("Apple M5 Max", "", torch.bfloat16),
+    ("", "", torch.bfloat16),
+    ("Apple M2 Max", "bf16", torch.bfloat16),
+    ("Apple M5 Max", "FP32", torch.float32),
+    ("Apple M5 Max", "fp16", torch.float16),
+    ("Apple M2 Max", "nonsense", torch.float16),
+])
+def test_vae_dtype(monkeypatch, chip, env, want):
+    monkeypatch.setattr(mps_split, "_chip", lambda: chip)
+    monkeypatch.setenv("KUKKIRI_LTX_VAE_DTYPE", env)
+    dtype, why = mps_split.vae_dtype()
+    assert dtype == want
+    assert bool(why) == (want != torch.bfloat16 or env.lower() == "bf16")

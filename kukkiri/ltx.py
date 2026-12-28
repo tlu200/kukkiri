@@ -710,10 +710,14 @@ class LtxRestorer:
         self.device, self.dtype = torch.device(device), torch.bfloat16
         older = self.device.type == "cuda" and torch.cuda.get_device_capability(self.device)[0] < 8
         self.vae_dtype = torch.float16 if older else self.dtype
-        mps_vae = {"fp16": torch.float16, "fp32": torch.float32}.get(os.environ.get("KUKKIRI_LTX_VAE_DTYPE", "")) if self.device.type == "mps" else None
-        if mps_vae is not None:
-            self.vae_dtype = mps_vae
-            logger.info(f"kiyo-ltx: the VAE in {os.environ['KUKKIRI_LTX_VAE_DTYPE']} on the Apple GPU")
+        mps_vae = None
+        if self.device.type == "mps":
+            from kukkiri import mps_split
+
+            self.vae_dtype, why = mps_split.vae_dtype()
+            mps_vae = self.vae_dtype
+            if why:
+                logger.info(f"kiyo-ltx: the VAE in {str(self.vae_dtype).removeprefix('torch.')} on the Apple GPU ({why})")
         self.context = load_file(str(prompt))["video_encoding"].to(self.device, self.dtype)
         try:
             self.model = _load_transformer(tr, self.device, resident_blocks, (adapter or lora_path(weights_dir, version), extra) if extra else None,
