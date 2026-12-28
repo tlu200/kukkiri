@@ -11,7 +11,7 @@ from pathlib import Path
 from PySide6.QtCore import QEvent, QLocale, QProcess, QProcessEnvironment, QSettings, Qt, QTimer, QUrl
 from PySide6.QtGui import QAction, QActionGroup, QColor, QDesktopServices, QIcon, QPainter, QPalette, QPen, QPixmap
 from kukkiri import custom
-from kukkiri.cli import APP_DEFAULT_MODEL, LTX_MIN_SIZE_PCT, VIDEO_EXTS, _seconds, collect_videos, default_model
+from kukkiri.cli import APP_DEFAULT_MODEL, LTX_MIN_SIZE_PCT, MAC_LTX_MIN_GB, VIDEO_EXTS, _ram_gb, _seconds, collect_videos, default_model
 from kukkiri.constants import DISCORD_INVITES, HF_REPO, PUBLIC_REPO
 from kukkiri.i18n import LANGUAGES, set_language, system_language, tr
 from kukkiri.mux import partial_path
@@ -119,9 +119,10 @@ def _patch_fits(args: list[str]) -> bool:
     return not PATCH_REFUSES & set(args)
 
 
-MODELS = [m for m in ALL_MODELS if not (MAC and is_ltx(version_of(m)))]
+MAC_NO_LTX = MAC and 0 < (_ram_gb() or MAC_LTX_MIN_GB) < MAC_LTX_MIN_GB
+MODELS = [m for m in ALL_MODELS if not (MAC_NO_LTX and is_ltx(version_of(m)))]
 
-_PROGRESS_RE = re.compile(r"^(\w+):\s+([\d.]+)%(?:, ([\d.]+) min left)?(?:, (\d+) fps)?")
+_PROGRESS_RE = re.compile(r"^(\w+):\s+([\d.]+)%(?:, ([\d.]+) min left)?(?:, ([\d.]+) fps)?")
 _LOG_NOISE_RE = re.compile(
     r"INVALID INDEX|Unable to load package|^nanobind:|^- (leaked|\.\.\. skipped)"
     r"|rf-detr - (Using a different number of positional encodings|Using patch size|Checkpoint has \d+ classes)"
@@ -828,7 +829,7 @@ class MainWindow(QMainWindow):
         for key, field in (("Settings profile", profile_row), ("Model", model_row), ("Weights folder", self._weights_row()),
                            ("Output folder", self._with_browse(self.outdir, "outdir")),
                            ("Detection sensitivity", self.sensitivity), *([] if MAC else [("VR video", self.vr)]),
-                           *([] if MAC else [("kiyo-ltx strength", self.ltx_strength), ("kiyo-ltx minimum area size", self.ltx_min_size)]),
+                           *([] if MAC_NO_LTX else [("kiyo-ltx strength", self.ltx_strength), ("kiyo-ltx minimum area size", self.ltx_min_size)]),
                            ("Video format", self.codec), ("Output quality", self.quality), *([("GPU", self.gpu)] if len(self.gpus) > 1 else []),
                            ("", self.max_1080p),
                            ("", self.skip_check),
@@ -1363,7 +1364,7 @@ class MainWindow(QMainWindow):
         self.table.setHorizontalHeaderLabels([tr(c) if c else "" for c in COLS])
         for i, m in enumerate(MODELS):
             if is_ltx(version_of(m)):
-                self.model.setItemText(i, f"{m} ({tr('best quality, needs an 8 GB GPU')})")
+                self.model.setItemText(i, f"{m} ({tr('best quality, experimental and slow on a Mac' if MAC else 'best quality, needs an 8 GB GPU')})")
         for i in range(len(MODELS), self.model.count() - 1):
             self.model.setItemText(i, self._custom_text(self.model.itemData(i)[len(CUSTOM):]))
         for row, job in enumerate(self.jobs):
@@ -1995,9 +1996,9 @@ class MainWindow(QMainWindow):
             args.append("--skip-check")
         if self.keep_fps.isChecked():
             args.append("--keep-fps")
-        if round(self.ltx_strength.value(), 2) != 1.0 and is_ltx(version_of(model)) and not MAC:
+        if round(self.ltx_strength.value(), 2) != 1.0 and is_ltx(version_of(model)):
             args += ["--ltx-strength", f"{self.ltx_strength.value():g}"]
-        if round(self.ltx_min_size.value()) != LTX_MIN_SIZE_PCT and is_ltx(version_of(model)) and not MAC:
+        if round(self.ltx_min_size.value()) != LTX_MIN_SIZE_PCT and is_ltx(version_of(model)):
             args += ["--ltx-min-size", f"{self.ltx_min_size.value():g}"]
         if self.vr.currentData() and not MAC:
             args += ["--vr", "sbs"] + (["--vr-lens", "fisheye"] if self.vr.currentData() == "sbs-fisheye" else [])

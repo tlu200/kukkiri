@@ -111,7 +111,9 @@ parses its output.
 - `device.gpu_lock()` is a no-op on CUDA. On MPS and CPU it is a global RLock that serialises GPU work.
 - Frame cache: `FfmpegFrameStore`, sized by `KUKKIRI_FRAME_BUDGET_GB` (default 2).
 - kiyo-ltx:
-  - CLI only. The GUI drops LTX models and LTX sliders when `gui.MAC` is True.
+  - CLI and GUI. The GUI drops the LTX models and LTX sliders only when `gui.MAC_NO_LTX` is set (a Mac below
+    `MAC_LTX_MIN_GB`). The default model on a Mac stays kiyo-v4 (`default_model` needs an NVIDIA GPU's memory).
+    The CLI prints the speed with one or two decimals below 10 fps, and the GUI's `_PROGRESS_RE` accepts them.
   - Refused below 36 GB RAM. No `--full-frame` and no `--vr`. Staged mode and resident blocks are off on MPS.
   - Measured on an 8 s 768×768 clip (torch SDPA), with quality on par with upstream's output on both machines and
     about 25 GB peak footprint:

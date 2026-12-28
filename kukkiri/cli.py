@@ -707,7 +707,8 @@ def _run_remaster(remaster, src: Path, dst: Path, weights: Path, args, original:
         while now - seen[0][0] > ETA_WINDOW_S:
             seen.pop(0)
         dt = now - seen[0][0]
-        fps = f", {(ev.frames_done - seen[0][1]) / dt:.0f} fps" if ev.stage == "remaster" and dt > 2 else ""
+        rate = (ev.frames_done - seen[0][1]) / dt if dt > 2 else 0.0
+        fps = f", {rate:.{0 if rate >= 10 else 1 if rate >= 1 else 2}f} fps" if ev.stage == "remaster" and dt > 2 else ""
         if ev.stage != "preparing" and not first:
             first.append(now)
         print(f"\r{ev.stage}: {ev.pct:5.1f}%{eta}{fps}   ", end="", file=sys.stderr, flush=True)
@@ -989,7 +990,7 @@ def _check(args) -> int:
                 emit("{model} on this machine", "fail", "the kiyo-ltx extras (ltx-core) are not installed: pick {other}",
                      {"model": "kiyo-ltx"}, other=MODELS[0])
             else:
-                emit("{model} on this machine", "info", "runs on the Apple GPU (command line only), experimental and slow",
+                emit("{model} on this machine", "info", "runs on the Apple GPU, experimental and slow",
                      {"model": "kiyo-ltx"})
         elif not nvidia:
             emit("{model} on this machine", "fail", "needs an NVIDIA or AMD GPU: pick {other}", {"model": "kiyo-ltx"}, other=MODELS[0])

@@ -7,6 +7,8 @@ This baseline comes from a clean `main` at 0.19.8 (upstream commit 8de1e03), run
 - Result: **35 failed, 791 passed, 11 skipped** (`.venv/bin/python -m pytest -q`). Without the ltx extras it is
   33 failed, 783 passed, 15 skipped. On `mac` (2026-12-28, ltx extras installed): **29 failed, 827 passed,
   11 skipped** (the list below minus the six fixed `ltx.py` tests; the flaky `test_mux` case passed in that run).
+  After the GUI started listing kiyo-ltx on a Mac (2026-12-28): **22 failed, 835 passed, 10 skipped** (the seven
+  `gui.MAC` tests below marked as passing on `mac` now pass too).
 
 Upstream develops and tests on NVIDIA Linux and Windows. Most tests below assume a non-Mac machine and do not
 monkeypatch the device. A failure that is **not** listed here is probably a regression.
@@ -31,6 +33,10 @@ Each group below fails because Mac-specific code takes a different branch.
   `test_one_pass_on_a_12_gb_card_holds_1_gb_of_frames`
 
 **`gui.MAC` hides the kiyo-ltx models and LTX settings and drops "Shut down":**
+
+On `mac` the GUI lists kiyo-ltx and its settings on a Mac with at least 36 GB of memory, so on this machine the
+test_custom.py, test_weights_folder.py and test_settings_area.py tests below pass there. The test_when_done.py ones
+still fail on `mac`.
 
 - test_custom.py: `test_a_custom_folder_is_added_remembered_and_removed`, `test_a_folder_that_does_not_fit_is_not_added`,
   `test_a_custom_entry_restores_with_its_folder_as_the_model`
