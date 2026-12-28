@@ -9,6 +9,11 @@ repo=${0:A:h:h:h}
 app=${1:-$HOME/Applications/Kukkiri.app}
 python=$repo/.venv/bin/python
 [[ -x $repo/.venv/bin/kukkiri-gui ]] || { print -u2 "error: $repo/.venv/bin/kukkiri-gui is missing; install the venv first (see CLAUDE.md)"; exit 1; }
+"$python" -I -c "import PySide6.QtSvg" 2>/dev/null || {
+    print -u2 "error: the venv has no PySide6, which the GUI needs; install the gui extra first:"
+    print -u2 "  uv pip install --python .venv/bin/python \"PySide6>=6.8\" \"nvidia-ml-py>=12\" \"psutil>=5\""
+    exit 1
+}
 
 tmp=$(mktemp -d)
 trap 'rm -rf $tmp' EXIT
