@@ -31,6 +31,7 @@ RETRIES = 2
 LOG_GRACE_S = 0.5
 
 _event = None
+_wait: tuple[bool, float] | None = None
 
 
 def scale() -> float:
@@ -38,7 +39,14 @@ def scale() -> float:
 
 
 def commit(t=None):
-    global _event
+    global _event, _wait
+    if _wait is None:
+        _wait = (os.environ.get("KUKKIRI_MPS_COMMIT", "event") == "sync", float(os.environ.get("KUKKIRI_MPS_IDLE_MS", "0")) / 1000)
+    if _wait[0]:
+        torch.mps.synchronize()
+        if _wait[1]:
+            time.sleep(_wait[1])
+        return t
     if _event is None:
         _event = torch.mps.Event()
     _event.record()
