@@ -785,6 +785,8 @@ class LtxRestorer:
         if self.device.type == "mps":
             from kukkiri import mps_split
 
+            if mps_split.vae_ncdhw(self.encoder, self.decoder):
+                logger.info("kiyo-ltx: the VAE's convolutions in NCDHW layout on the Apple GPU (KUKKIRI_MPS_VAE_NCDHW=0 turns it off)")
             if mps_split.install(self.model, self.encoder, self.decoder):
                 logger.info("kiyo-ltx: big GPU ops split into short submissions on the Apple GPU (KUKKIRI_MPS_SPLIT=0 turns it off)")
         if compile:

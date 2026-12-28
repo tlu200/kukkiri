@@ -122,10 +122,13 @@ parses its output.
   - Refused below 36 GB RAM. No `--full-frame` and no `--vr`. Staged mode and resident blocks are off on MPS.
   - Measured on an 8 s 768×768 clip (torch SDPA), with quality on par with upstream's output on both machines and
     about 25 GB peak footprint:
-    - M5 Max 48 GB: about 1.6 fps (122–131 s remaster). The clip runs as 3 windows of 96, 96 and 24 frames; a
-      96-frame window takes 51–55 s: VAE encode about 12 s, 2 denoising steps of about 13.5 s, VAE decode about 12 s.
-    - M2 Max 64 GB, with the fp16 VAE: about 0.6 fps, about 133 s per window on average (312 s remaster), so about
-      2.5× slower. With the bf16 VAE it was 200–300 s per window (714 s remaster).
+    - M5 Max 48 GB, with the NCDHW VAE (below): the whole run takes 95 s ("done:" line; 146 s before), and the CLI
+      shows 3.7–3.9 fps at the end. The clip runs as 3 windows of 96, 96 and 24 frames; a 96-frame window takes
+      32–34 s: VAE encode about 2–2.6 s, 2 denoising steps of about 14 s, VAE decode about 2 s. Before the NCDHW
+      VAE it was 51–55 s, with encode and decode about 12 s each.
+    - M2 Max 64 GB, with the fp16 VAE and the old channels-last VAE: about 0.6 fps, about 133 s per window on average
+      (312 s remaster), so about 2.5× slower. With the bf16 VAE it was 200–300 s per window (714 s remaster). Not yet
+      measured with the NCDHW VAE.
     - The CLI note still says "about 1 frame a second".
   - `KUKKIRI_TIMING=1` logs one "kiyo-ltx timing:" line per window (encode, each step, decode, GPU memory) and one
     for the transformer load (read about 7 s, int8 LoRA merge about 4 s). It synchronises the GPU between phases,
@@ -133,10 +136,22 @@ parses its output.
   - Tried on the M5 Max and not adopted (same quality, no speed gain):
     - LoRA kept unmerged in bf16 instead of requantised into the int8 weights: each step about 9 % slower, +0.3 GB,
       PSNR unchanged.
-    - VAE memory format: the encoder runs channels_last_3d (the input is an NHWC permute), and the decoder switches
-      from channels_last_3d to NCDHW partway. Forcing every Conv3d to NCDHW or to channels_last_3d changed
-      nothing (within ±5 %).
     - mps-sdpa at the 512 canvas: same speed, 1 GB less GPU memory (but NaN on the M2).
+  - NCDHW VAE (`mps_split.vae_ncdhw`, called before `mps_split.install`; `KUKKIRI_MPS_VAE_NCDHW=0` turns it off):
+    - MPS runs `F.conv3d` on a slow path whenever the input **or** the weight is channels_last_3d: bf16 about
+      5–6 TFLOPS against 31–55 with both NCDHW, fp32 0.9 against 11–15, at every VAE shape. ltx_core loads the
+      VAE weights channels_last_3d (`CHANNELS_LAST_3D_WEIGHTS`), so every VAE conv ran at about 5.3 TFLOPS.
+    - The fix makes each VAE Conv3d weight contiguous. ltx_core allocates the activations like the conv weight, so
+      they follow; a pre-hook makes any 5-D input contiguous as a guard.
+    - Converting only the inputs does nothing, because the weight keeps the conv on the slow path. An earlier test
+      forced every Conv3d input to NCDHW, saw no change, and missed this.
+    - Encode 11.8 → 2.0 s and decode 12.2 → 1.8 s per 96-frame window; the window 50.6 → 31.9 s. PSNR is unchanged
+      (23.07 vs 23.08 dB against the original, 45 dB against the old output). The encoder and decoder each do about
+      31 TMAC, so they cost the same, and Conv3d is 94–97 % of each.
+    - The split pieces got about 9× shorter, and their commits then cost about 25 % of the VAE. So `mps_split._conv`
+      gives a contiguous 16-bit weight `NCDHW_CONV` (4) times the budget, about 5 ms a piece on the M5. fp32 convs
+      keep the old budget. The 4× costs about 1 GB of driver memory (18.5 → 19.5 GB) and saves about 0.8 s a window.
+    - Not yet checked for aborts on the M2 Max.
   - mps-sdpa 0.2.0 gives NaN on the M2 Max ("kiyo-ltx produced invalid values (NaN)"). It also prints "Failed to
     import MPS module", which comes from MPSGraph's MPS→ANE conversion. On the M5 Max it works, but it is no faster
     (kiyo-ltx always runs on a 512×512 canvas, whatever the region's size). So `ltx._mps_sdpa_off` turns it off on
@@ -152,7 +167,8 @@ parses its output.
     aborted work's outputs are simply never written, so you get NaN or a finite garbage window (RGB stripes). On the
     M2 Max this hit about 1 window in 3, and a different one each run.
   - PyTorch MPS queues every op into one command buffer until something synchronises. Before the fix, a VAE
-    `Conv3d` over 96 frames was a single op of about 1.2 s on the M5 (about 7 s on the M2).
+    `Conv3d` over 96 frames was a single op of about 1.2 s on the M5 (about 7 s on the M2), with the old
+    channels-last VAE.
   - Unsplit, even the M5 gives a different (still plausible) output from run to run with the same seed: 27 dB apart.
     Split runs agree with each other at 46–47 dB.
   - Fix: `mps_split.install` splits each big op into pieces of about 10 ms on the M5:
@@ -184,7 +200,7 @@ parses its output.
       Three full pipeline runs: no aborts, no retries, per-window PSNR equal to the M5's, and run 3 was bit-identical
       to run 1.
     - `KUKKIRI_LTX_VAE_DTYPE=bf16|fp16|fp32` (MPS only) overrides it. On the M5, fp16 and fp32 give the same
-      quality as bf16; fp16 is about 15 % slower there, fp32's VAE 5×.
+      quality as bf16; with the old channels-last VAE, fp16 was about 15 % slower there and fp32's VAE 5×.
     - The display state matters a lot for bf16: idle or display off gives 0–1 aborts per window; active use 8–40.
       Test abort fixes with the machine in use.
     - Splitting stays on. The unsplit fp16 VAE had no aborts on the M2 either, but that was only tested with the

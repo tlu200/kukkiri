@@ -60,6 +60,25 @@ def test_small_conv_is_whole(commits):
     assert len(commits) == 1
 
 
+def test_vae_ncdhw(commits, monkeypatch):
+    torch.manual_seed(0)
+    vae = torch.nn.Sequential(torch.nn.Conv3d(8, 8, 3, padding=(0, 1, 1)), torch.nn.SiLU())
+    vae[0].weight.data = vae[0].weight.data.contiguous(memory_format=torch.channels_last_3d)
+    x = torch.randn(1, 8, 6, 5, 5).contiguous(memory_format=torch.channels_last_3d)
+    want = vae(x)
+    monkeypatch.setenv("KUKKIRI_MPS_VAE_NCDHW", "0")
+    assert mps_split.vae_ncdhw(vae) == 0 and not vae[0].weight.is_contiguous()
+    monkeypatch.delenv("KUKKIRI_MPS_VAE_NCDHW")
+    assert mps_split.vae_ncdhw(vae) == 1 and vae[0].weight.is_contiguous()
+    got = vae(x)
+    assert got.is_contiguous() and torch.allclose(got, want, atol=1e-5)
+    half = torch.nn.Conv3d(8, 8, 3, padding=(0, 1, 1)).to(torch.bfloat16)
+    per_frame = 8 * 8 * 27 * 25
+    mps_split._conv(half, per_frame * 2.5 / mps_split.CONV_MACS / mps_split.NCDHW_CONV)
+    half(torch.randn(1, 8, 6, 5, 5, dtype=torch.bfloat16))
+    assert len(commits) == 2
+
+
 def test_per_position_chunks_match(commits):
     norm = pytest.importorskip("ltx_core.model.common.normalization")
     torch.manual_seed(0)

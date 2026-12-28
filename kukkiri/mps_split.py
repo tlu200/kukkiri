@@ -19,6 +19,7 @@ logger = logging.getLogger(__name__)
 LINEAR_MACS = 2**36
 ATTENTION_MACS = 2**37
 CONV_MACS = 2**35
+NCDHW_CONV = 4
 ELEMENTS = 2**25
 PACE_BYTES = 2**29
 MIN_ROWS = 16
@@ -111,9 +112,31 @@ def _attention(fn, s: float):
     return call
 
 
+def _ncdhw_input(m, args):
+    x = args[0]
+    return (x.contiguous(), *args[1:]) if torch.is_tensor(x) and x.ndim == 5 and not x.is_contiguous() else None
+
+
+def vae_ncdhw(*vae: torch.nn.Module) -> int:
+    # MPS runs Conv3d 8-15x slower when the input or the weight is channels_last_3d (bf16 about 5-6 against 30-55
+    # TFLOPS on an M5 Max, fp32 0.9 against 11-15), and ltx_core loads the VAE weights channels_last_3d. With
+    # contiguous weights the activations follow (ltx_core allocates them like the conv weight).
+    if os.environ.get("KUKKIRI_MPS_VAE_NCDHW", "1") == "0":
+        return 0
+    n = 0
+    for root in vae:
+        for m in root.modules():
+            if isinstance(m, torch.nn.Conv3d):
+                m.weight.data = m.weight.data.contiguous()
+                m.register_forward_pre_hook(_ncdhw_input)
+                n += 1
+    return n
+
+
 def _conv(conv: torch.nn.Conv3d, s: float) -> None:
     fwd = conv.forward
-    budget = int(CONV_MACS * s)
+    fast = conv.weight.is_contiguous() and conv.weight.element_size() == 2
+    budget = int(CONV_MACS * s * (NCDHW_CONV if fast else 1))
     kt, dt = conv.kernel_size[0], conv.dilation[0]
     reach = dt * (kt - 1)
     in_time = conv.stride[0] == 1 and not isinstance(conv.padding, str) and conv.padding[0] == 0
