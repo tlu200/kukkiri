@@ -737,6 +737,11 @@ class LtxRestorer:
             logger.info("kiyo-ltx: no memory-efficient attention on this GPU, computing it in slices (slower)")
         if not older and os.environ.get("KUKKIRI_LTX_KITCHEN", "1") != "0" and _kitchen_attention(self.model):
             logger.info("kiyo-ltx: self-attention on comfy-kitchen's int8 kernel")
+        if self.device.type == "mps":
+            from kukkiri import mps_split
+
+            if mps_split.install(self.model, self.encoder, self.decoder):
+                logger.info("kiyo-ltx: big GPU ops split into short submissions on the Apple GPU (KUKKIRI_MPS_SPLIT=0 turns it off)")
         if compile:
             from ltx_core.model.transformer.compiling import CompilationConfig, compile_transformer
 
@@ -798,7 +803,11 @@ class LtxRestorer:
         self.restore_canvas(blank, blank[:LEAD])
 
     def restore_clip(self, tr, sp, cc, lead=None) -> np.ndarray:
-        return self.restore_canvas(cc.crops, lead)
+        self._clip = f"the clip of track {getattr(tr, 'track_id', '?')} at frames {sp[0]}-{sp[-1]}"
+        try:
+            return self.restore_canvas(cc.crops, lead)
+        finally:
+            self._clip = None
 
     @torch.inference_mode()
     def restore_canvas(self, crops, lead=None) -> np.ndarray:
@@ -809,16 +818,23 @@ class LtxRestorer:
         try:
             try:
                 with gpu_lock():
-                    return self._restore_canvas(crops, lead)
+                    return self._restore_checked(crops, lead)
             except torch.OutOfMemoryError:
                 pass
             gc.collect()
             torch.cuda.empty_cache()
             logger.warning("kiyo-ltx: a clip ran out of GPU memory; cache cleared, trying it once more")
             with gpu_lock():
-                return self._restore_canvas(crops, lead)
+                return self._restore_checked(crops, lead)
         finally:
             limits.end(token)
+
+    def _restore_checked(self, crops, lead=None) -> np.ndarray:
+        if getattr(getattr(self, "device", None), "type", None) != "mps" or getattr(self, "_warming", False):
+            return self._restore_canvas(crops, lead)
+        from kukkiri import mps_split
+
+        return mps_split.restore(lambda: self._restore_canvas(crops, lead), crops, getattr(self, "_clip", None) or "a clip")
 
     def _drain(self) -> None:
         if self.device.type == "cuda":
@@ -884,6 +900,10 @@ class LtxRestorer:
         for i in range(len(SIGMAS) - 1):
             res, _ = SimpleDenoiser()(self.model, state, None, sigmas.to(self.device), i, self.context, None)
             state = _step_state(state, res.denoised, EulerDiffusionStep(), sigmas, i)
+            if self.device.type == "mps":
+                from kukkiri import mps_split
+
+                mps_split.check_step(state.latent, i)
         out = tools.unpatchify(tools.clear_conditioning(state)).latent
         if not torch.isfinite(out).all():
             raise RuntimeError("kiyo-ltx produced invalid values (NaN): please report this with the log")

@@ -88,7 +88,7 @@ parses its output.
 | `detector.py` | `CensorDetector` (RF-DETR). TensorRT path on NVIDIA only. On MPS the batch is capped at `MPS_BATCH = 8` |
 | `tracker.py` | `GappedTracker` / `Track`: merges and follows regions and bridges short gaps |
 | `restorer.py`, `basicvsrpp_net.py` | kiyo (BasicVSR++). fp16 on cuda/mps. TensorRT and CUDA graphs on NVIDIA only |
-| `ltx.py`, `staged.py`, `vae_conv.py` | kiyo-ltx: `LtxRestorer`, which handles quantised linears, block streaming and residency, LoRA merging and VAE tiling. `staged.py` runs LTX as separate passes spooled to disk |
+| `ltx.py`, `staged.py`, `vae_conv.py` | kiyo-ltx: `LtxRestorer`, which handles quantised linears, block streaming and residency, LoRA merging and VAE tiling. `staged.py` runs LTX as separate passes spooled to disk. `mps_split.py` (fork, MPS only) splits big ops into short GPU submissions, and checks and retries bad windows |
 | `geometry.py` | crop canvases, clip spans and seams (96-frame clips crossfaded), blend masks |
 | `video_io.py` | ffprobe/ffmpeg helpers and encoder arguments (`h264_videotoolbox` / `hevc_videotoolbox` on darwin) |
 | `video_io_gpu.py` / `video_io_sw.py` | NVDEC/NVENC via PyNvVideoCodec, or CPU ffmpeg pipes (`FfmpegFrameStore`, `FfmpegVideoWriter`). **The Mac always uses `_sw`** |
@@ -122,6 +122,33 @@ parses its output.
 - kiyo-ltx on MPS (0.19.8): the whole int8 transformer stays resident on the GPU (about 13.4 GB + VAE 1.45 GB), and
   `torch._weight_int8pack_mm` does the matmuls. The LoRA is merged into the int8 weights by requantising. There is no
   block streaming or mapping.
+- Short GPU submissions (`mps_split.py`, kiyo-ltx on MPS only):
+  - Cause: macOS aborts a Metal command buffer that holds the GPU too long while the display needs it ("Execution of
+    the command buffer was aborted … Impacting Interactivity", visible in `log show`). PyTorch MPS doesn't raise. The
+    aborted work's outputs are simply never written, so you get NaN or a finite garbage window (RGB stripes). On the
+    M2 Max this hit about 1 window in 3, and a different one each run.
+  - PyTorch MPS queues every op into one command buffer until something synchronises. Before the fix, a VAE
+    `Conv3d` over 96 frames was a single op of about 1.2 s on the M5 (about 7 s on the M2).
+  - Unsplit, even the M5 gives a different (still plausible) output from run to run with the same seed: 27 dB apart.
+    Split runs agree with each other at 46–47 dB.
+  - Fix: `mps_split.install` splits each big op into pieces of about 10 ms on the M5:
+    - int8 linears and FeedForward by rows;
+    - attention by query chunks;
+    - VAE `Conv3d` by frames and output channels;
+    - PixelNorm and SiLU by frames.
+  - Each piece is committed with `torch.mps.Event().record()`, which commits without waiting (about 40 µs). The
+    `mps_split.Pacer` torch function mode also commits after every 512 MB of op outputs, which catches the
+    elementwise ops outside modules.
+  - Result: the longest span between commits went from a whole window to 225 ms (warm), and 99.7 % are under 20 ms.
+    The cost is about 4–5 % on the M5 (remaster 118 → 123–124 s on the K03 clip). Peak footprint went from 24.7 to
+    22.6 GB. `KUKKIRI_MPS_SPLIT=<scale>` changes the piece size; `0` turns it all off.
+  - Safety net (`mps_split.restore`): after each denoising step there is a NaN/range check (latent |max| ≤ 64; good
+    runs stay ≤ 6). The output is also compared with the input crops after average-pooling by side/24 (good ≥ 29 dB,
+    the stripe window 12.9 dB, threshold 16 dB). `log stream` watches this process for "command buffer" errors
+    (`KUKKIRI_MPS_LOGWATCH=0` turns it off). `log stream` refuses to run inside Claude Code's sandbox, so there it
+    falls back to the output checks. A bad window is retried up to `KUKKIRI_MPS_RETRIES` (2) times, with a warning
+    that names the track and frames.
+  - Not tried: running over ssh with the display asleep (`pmset displaysleepnow`), as a workaround.
 - Known Mac kiyo-ltx gaps found so far (not fixed yet):
   - Pinned-host-memory code in `ltx.py` (`_HostPark.release`) calls `torch._C._host_emptyCache`, which is a
     CUDA-only binding. It does not exist in macOS torch builds. `buffered` asserts that CUDA is present. These are
@@ -130,11 +157,6 @@ parses its output.
     takes up to about 300 s, so larger regions will go past 900 s. Use `KUKKIRI_STALL_S=3600` until this is fixed.
   - `kukkiri check --model kiyo-ltx-*` reports "needs an NVIDIA or AMD GPU" on a Mac (`cli._check`). It was not
     updated for the 0.19.7/0.19.8 Mac gate in `_restore`. `restore` itself is allowed.
-  - On the M2 Max, earlier kiyo-ltx runs failed with `MPS command buffer execution failed: Impacting Interactivity
-    (kIOGPUCommandBufferCallbackErrorImpactingInteractivity)`. These were a non-editable install with torch
-    2.16.0, and also the other Mac fork, on the full 2304×768 strawberry video. macOS kills a GPU command buffer that
-    holds the GPU too long while the display needs it. A clean clone with torch 2.14.0 under `caffeinate -i` ran
-    through. Not yet clear which difference matters.
 
 ## Conventions
 
