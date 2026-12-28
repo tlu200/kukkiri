@@ -144,8 +144,9 @@ parses its output.
     22.6 GB. `KUKKIRI_MPS_SPLIT=<scale>` changes the piece size; `0` turns it all off.
   - Safety net (`mps_split.restore`): after each denoising step there is a NaN/range check (latent |max| ≤ 64; good
     runs stay ≤ 6). The output is also compared with the input crops after average-pooling by side/24 (good ≥ 29 dB,
-    the stripe window 12.9 dB, threshold 16 dB). `log stream` watches this process for "command buffer" errors
-    (`KUKKIRI_MPS_LOGWATCH=0` turns it off). `log stream` refuses to run inside Claude Code's sandbox, so there it
+    the stripe window 12.9 dB, half-aborted VAE windows on the M2 22–25 dB, threshold 27 dB). `log stream` watches
+    this process for "command buffer" errors (`KUKKIRI_MPS_LOGWATCH=0` turns it off). `log stream` refuses to run
+    inside Claude Code's sandbox, so there it
     falls back to the output checks. A bad window is retried up to `KUKKIRI_MPS_RETRIES` (2) times, with a warning
     that names the track and frames.
   - Not tried: running over ssh with the display asleep (`pmset displaysleepnow`), as a workaround.
