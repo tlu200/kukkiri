@@ -17,6 +17,9 @@ from kukkiri.device import rocm
 
 logger = logging.getLogger(__name__)
 
+if not hasattr(torch._C, "_host_emptyCache"):
+    torch._C._host_emptyCache = lambda: None
+
 PREFIX = "model.diffusion_model."
 SIGMAS = (1.0, 0.725, 0.0)
 FPS = 30.0
@@ -309,10 +312,11 @@ class _Prefetch:
         try:
             host = [[torch.empty(cpu.shape, dtype=cpu.dtype).pin_memory() for _, cpu in parked[0]] for _ in range(cls.SLOTS)]
         except RuntimeError:
-            try:
-                torch.zeros(1, device="cuda").add_(1)
-            except RuntimeError:
-                pass
+            if torch.cuda.is_available():
+                try:
+                    torch.zeros(1, device="cuda").add_(1)
+                except RuntimeError:
+                    pass
             return None
         health.pinned["bytes"] += need
         ahead = cls(parked, device)

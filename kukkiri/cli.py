@@ -978,7 +978,20 @@ def _check(args) -> int:
              free=f"{free:.1f}", total=f"{total:.1f}")
     if is_ltx(version):
         gb = torch.cuda.get_device_properties(0).total_memory / 2**30 if nvidia and not problem else 0.0
-        if not nvidia:
+        if pick() is Device.MPS:
+            import importlib.util
+
+            ram = _ram_gb()
+            if ram is not None and 0 < ram < MAC_LTX_MIN_GB:
+                emit("{model} on this machine", "fail", "needs a Mac with {min} GB of memory or more ({gb} GB here): pick {other}",
+                     {"model": "kiyo-ltx"}, min=str(MAC_LTX_MIN_GB), gb=f"{ram:.0f}", other=MODELS[0])
+            elif importlib.util.find_spec("ltx_core") is None:
+                emit("{model} on this machine", "fail", "the kiyo-ltx extras (ltx-core) are not installed: pick {other}",
+                     {"model": "kiyo-ltx"}, other=MODELS[0])
+            else:
+                emit("{model} on this machine", "info", "runs on the Apple GPU (command line only), experimental and slow",
+                     {"model": "kiyo-ltx"})
+        elif not nvidia:
             emit("{model} on this machine", "fail", "needs an NVIDIA or AMD GPU: pick {other}", {"model": "kiyo-ltx"}, other=MODELS[0])
         elif problem:
             pass

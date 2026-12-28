@@ -334,6 +334,9 @@ _STRINGS = {
     "found (downloaded by hand): checked and set up when you start restoring": (
         "찾음 (직접 다운로드): 복원을 시작할 때 확인하고 준비합니다", "已找到（手动下载）：开始修复时检查并准备", "已找到（手動下載）：開始修復時檢查並準備"),
     "{model} on this machine": ("이 컴퓨터에서 {model}", "本机上的 {model}", "本機上的 {model}"),
+    "needs a Mac with {min} GB of memory or more ({gb} GB here): pick {other}": ("{min} GB 이상의 메모리가 있는 Mac이 필요합니다(이 Mac은 {gb} GB): {other}을(를) 선택하세요", "需要 {min} GB 或以上内存的 Mac（本机 {gb} GB）：请选择 {other}", "需要 {min} GB 或以上記憶體的 Mac（本機 {gb} GB）：請選擇 {other}"),
+    "the kiyo-ltx extras (ltx-core) are not installed: pick {other}": ("kiyo-ltx 추가 구성 요소(ltx-core)가 설치되어 있지 않습니다: {other}을(를) 선택하세요", "未安装 kiyo-ltx 附加组件（ltx-core）：请选择 {other}", "未安裝 kiyo-ltx 附加元件（ltx-core）：請選擇 {other}"),
+    "runs on the Apple GPU (command line only), experimental and slow": ("Apple GPU에서 실행됩니다(명령줄 전용), 실험적이며 느립니다", "在 Apple GPU 上运行（仅命令行），实验性，速度较慢", "在 Apple GPU 上執行（僅命令列），實驗性，速度較慢"),
     "needs an NVIDIA or AMD GPU: pick {other}": ("NVIDIA 또는 AMD GPU가 필요합니다: {other}을(를) 선택하세요", "需要 NVIDIA 或 AMD GPU：请选择 {other}", "需要 NVIDIA 或 AMD GPU：請選擇 {other}"),
     "needs a GPU with {min} GB or more ({gb} GB here): pick {other}": (
         "{min} GB 이상의 GPU가 필요합니다 (현재 {gb} GB): {other}을(를) 선택하세요",

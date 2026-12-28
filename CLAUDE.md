@@ -170,15 +170,15 @@ parses its output.
       Test abort fixes with the machine in use.
     - Splitting stays on. The unsplit fp16 VAE had no aborts on the M2 either, but that was only tested with the
       machine idle. Unsplit bf16 had its whole decode aborted, and splitting is the only guard for bigger work.
+- Pinned host memory in `ltx.py` (parked/mapped paths, off on MPS by default): macOS torch has no
+  `torch._C._host_emptyCache`, so `ltx.py` installs a no-op stand-in at import. `pin_memory` itself works on a Mac.
+  `_Prefetch.buffered` only touches CUDA after a refused pin if CUDA is present.
+- `kukkiri check --model kiyo-ltx-*` on a Mac follows the `_restore` gate: fail below `MAC_LTX_MIN_GB` or without
+  ltx_core, otherwise info ("experimental and slow").
 - Known Mac kiyo-ltx gaps found so far (not fixed yet):
-  - Pinned-host-memory code in `ltx.py` (`_HostPark.release`) calls `torch._C._host_emptyCache`, which is a
-    CUDA-only binding. It does not exist in macOS torch builds. `buffered` asserts that CUDA is present. These are
-    reached only on the parked/mapped paths, which are off on MPS by default, so the gap is latent.
   - The stall watchdog (`KUKKIRI_STALL_S`, 900 s) may kill slow LTX clips. On the M2 Max a window takes about 133 s
     with the fp16 VAE (it was up to about 300 s with bf16). Larger regions may still go past 900 s on slow chips: use
     `KUKKIRI_STALL_S=3600` there.
-  - `kukkiri check --model kiyo-ltx-*` reports "needs an NVIDIA or AMD GPU" on a Mac (`cli._check`). It was not
-    updated for the 0.19.7/0.19.8 Mac gate in `_restore`. `restore` itself is allowed.
 
 ## Conventions
 

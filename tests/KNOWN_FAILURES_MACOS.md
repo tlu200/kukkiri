@@ -5,7 +5,8 @@ This baseline comes from a clean `main` at 0.19.8 (upstream commit 8de1e03), run
 - Machine and stack: M5 Max with 48 GB, macOS 27.2, Python 3.13, torch 2.14.0 (MPS), opencv 5.0, Homebrew ffmpeg
   8.1.2, PySide6 6.12. The kiyo-ltx extras are installed (`.[gui,ltx]` + ltx-core/ltx-pipelines).
 - Result: **35 failed, 791 passed, 11 skipped** (`.venv/bin/python -m pytest -q`). Without the ltx extras it is
-  33 failed, 783 passed, 15 skipped.
+  33 failed, 783 passed, 15 skipped. On `mac` (2026-12-28, ltx extras installed): **29 failed, 827 passed,
+  11 skipped** (the list below minus the six fixed `ltx.py` tests; the flaky `test_mux` case passed in that run).
 
 Upstream develops and tests on NVIDIA Linux and Windows. Most tests below assume a non-Mac machine and do not
 monkeypatch the device. A failure that is **not** listed here is probably a regression.
@@ -49,8 +50,9 @@ Each group below fails because Mac-specific code takes a different branch.
 
 ## Real Mac differences in the code or its dependencies
 
-**CUDA-only torch APIs in `ltx.py`'s pinned host memory** (`torch._C._host_emptyCache`, `pin_memory`). These are
-real gaps in kiyo-ltx on Mac:
+**Fixed on `mac`: CUDA-only torch APIs in `ltx.py`'s pinned host memory.** On a clean `main` these six fail because
+`torch._C._host_emptyCache` is missing from macOS torch, and `_Prefetch.buffered` touches CUDA after a refused pin.
+The `mac` branch adds a no-op stand-in and a CUDA guard, and they pass there:
 
 - test_ltx_map.py: `test_no_buffers_beyond_the_pinning_budget_or_after_a_refusal`, `test_mapped_weights_equal_read_ones`
 - test_ltx_small.py: `test_a_parked_module_is_on_the_device_only_inside_with`
