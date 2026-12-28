@@ -112,7 +112,8 @@ parses its output.
   - Measured on an 8 s 768×768 clip (torch SDPA), with quality on par with upstream's output on both machines and
     about 25 GB peak footprint:
     - M5 Max 48 GB: about 1.6 fps, about 40 s per 96-frame window (122 s remaster).
-    - M2 Max 64 GB: about 0.27 fps, 200–300 s per window (714 s remaster), so about 5.8× slower.
+    - M2 Max 64 GB, with the fp16 VAE: about 0.6 fps, about 133 s per window (312 s remaster), so about 2.5×
+      slower. With the bf16 VAE it was 200–300 s per window (714 s remaster).
     - The CLI note still says "about 1 frame a second".
   - mps-sdpa 0.2.0 gives NaN on the M2 Max ("kiyo-ltx produced invalid values (NaN)"). It also prints "Failed to
     import MPS module", which comes from MPSGraph's MPS→ANE conversion. On the M5 Max it works, but it is no faster
@@ -150,21 +151,28 @@ parses its output.
     falls back to the output checks. A bad window is retried up to `KUKKIRI_MPS_RETRIES` (2) times, with a warning
     that names the track and frames.
   - Not tried: running over ssh with the display asleep (`pmset displaysleepnow`), as a workaround.
-  - On the M2 Max (fix chosen, acceptance with the display on still pending):
+  - VAE in fp16 on an M1/M2 (`mps_split.vae_dtype()`, chip from `sysctl machdep.cpu.brand_string`; bf16 on later
+    chips). This was the rest of the fix on the M2 Max:
     - Splitting stopped the aborts in the transformer, but not in the VAE.
     - The M1/M2 GPU has no native bf16. The M2's bf16 VAE is 8–10× slower than the M5's (encode about 120 s for a
-      512 window); even fp32 is faster. Every abort there is in VAE encode or decode.
-    - So `mps_split.vae_dtype()` makes the VAE **fp16 on an M1/M2** (from `sysctl machdep.cpu.brand_string`), and
-      bf16 on later chips. With fp16 the M2 window drops from 316 to 130 s, with no aborts and the M5's quality.
-      `KUKKIRI_LTX_VAE_DTYPE=bf16|fp16|fp32` (MPS only) overrides it. On the M5, fp16 and fp32 give the same
+      512 window); even fp32 is faster. Every abort there was in VAE encode or decode.
+    - With fp16 the M2 window drops from 316 to 130 s, with the M5's quality. With the M2 in active use (scrolling,
+      web video on a 6K display), bf16 had 21 and 40 aborts per window and failed both tries. fp16 had 0 in 2 of 2.
+      Three full pipeline runs: no aborts, no retries, per-window PSNR equal to the M5's, and run 3 was bit-identical
+      to run 1.
+    - `KUKKIRI_LTX_VAE_DTYPE=bf16|fp16|fp32` (MPS only) overrides it. On the M5, fp16 and fp32 give the same
       quality as bf16; fp16 is about 15 % slower there, fp32's VAE 5×.
-    - With the display off (monitor power button), bf16 aborts fall from about 10 per window to about 1.
+    - The display state matters a lot for bf16: idle or display off gives 0–1 aborts per window; active use 8–40.
+      Test abort fixes with the machine in use.
+    - Splitting stays on. The unsplit fp16 VAE had no aborts on the M2 either, but that was only tested with the
+      machine idle. Unsplit bf16 had its whole decode aborted, and splitting is the only guard for bigger work.
 - Known Mac kiyo-ltx gaps found so far (not fixed yet):
   - Pinned-host-memory code in `ltx.py` (`_HostPark.release`) calls `torch._C._host_emptyCache`, which is a
     CUDA-only binding. It does not exist in macOS torch builds. `buffered` asserts that CUDA is present. These are
     reached only on the parked/mapped paths, which are off on MPS by default, so the gap is latent.
-  - The stall watchdog (`KUKKIRI_STALL_S`, 900 s) may kill slow LTX clips. On the M2 Max a 768×768 window already
-    takes up to about 300 s, so larger regions will go past 900 s. Use `KUKKIRI_STALL_S=3600` until this is fixed.
+  - The stall watchdog (`KUKKIRI_STALL_S`, 900 s) may kill slow LTX clips. On the M2 Max a window takes about 133 s
+    with the fp16 VAE (it was up to about 300 s with bf16). Larger regions may still go past 900 s on slow chips: use
+    `KUKKIRI_STALL_S=3600` there.
   - `kukkiri check --model kiyo-ltx-*` reports "needs an NVIDIA or AMD GPU" on a Mac (`cli._check`). It was not
     updated for the 0.19.7/0.19.8 Mac gate in `_restore`. `restore` itself is allowed.
 
