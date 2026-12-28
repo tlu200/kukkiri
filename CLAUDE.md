@@ -43,8 +43,12 @@ distributed fork must use another name and logo).
   `uv pip install --python .venv/bin/python -e ".[gui,ltx]" "torch==2.14.0" "torchvision==0.29.0"`, then
   `uv pip install --python .venv/bin/python --no-deps torchaudio==2.11.0 cloudpickle "ltx-core @ $LTX#subdirectory=packages/ltx-core" "ltx-pipelines @ $LTX#subdirectory=packages/ltx-pipelines"`.
   `$LTX` is the LTX-2 archive URL in README "Mac".
-  - The pinned `av==18.1.0` has been yanked upstream on PyPI (double free when decoding audio with custom channel
-    layouts; 18.1.1 fixes it).
+  - The `ltx` extra pins `av==18.1.1` in the fork. Upstream pins `av==18.1.0`, which was yanked on PyPI (double free
+    when decoding audio with custom channel layouts). The packaging/ files still say 18.1.0; they are not used on the
+    Mac. Expect a one-line conflict in pyproject.toml if upstream changes that pin.
+  - Every run prints an objc warning: `AVFFrameReceiver`/`AVFAudioReceiver` are in both cv2's and av's bundled
+    `libavdevice`. It is harmless. cv2 is already `opencv-python-headless`, which still bundles ffmpeg, so the
+    warning stays with any av version.
   - The kiyo-ltx-v1.2 weights (about 16 GB) are downloaded: the LTX base is in `~/.cache/kukkiri/weights/shared/`,
     the LoRA, restorer and detector in `.../ltx-v1.2/`. Inside Claude Code the network sandbox blocks
     `huggingface.co` (and the `*.hf.co` redirects), so run `kukkiri download-weights` in a normal terminal.
