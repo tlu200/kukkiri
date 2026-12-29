@@ -346,3 +346,21 @@ def test_vae_dtype(monkeypatch, chip, env, want):
     dtype, why = mps_split.vae_dtype()
     assert dtype == want
     assert bool(why) == (want != torch.bfloat16 or env.lower() == "bf16")
+
+
+@pytest.mark.parametrize("chip,env,want", [
+    ("Apple M1", "", True),
+    ("Apple M2 Max", "", True),
+    ("Apple M3 Pro", "", False),
+    ("Apple M5 Max", "", False),
+    ("", "", False),
+    ("Apple M2 Max", "dense", False),
+    ("Apple M5 Max", "PACK", True),
+    ("Apple M2 Max", "nonsense", True),
+])
+def test_int8_pack(monkeypatch, chip, env, want):
+    monkeypatch.setattr(mps_split, "_chip", lambda: chip)
+    monkeypatch.setenv("KUKKIRI_MPS_INT8", env)
+    pack, why = mps_split.int8_pack()
+    assert pack is want
+    assert bool(why) == (want or env.lower() == "dense")

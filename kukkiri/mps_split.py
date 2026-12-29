@@ -46,17 +46,32 @@ def _chip() -> str:
         return ""
 
 
+def _no_bf16() -> str:
+    chip = _chip()
+    m = re.match(r"Apple M(\d+)", chip)
+    return chip if m and int(m.group(1)) <= 2 else ""
+
+
 def vae_dtype() -> tuple[torch.dtype, str]:
     # The M1 and M2 GPUs have no native bf16: there the LTX VAE runs 4x slower in bf16 than in fp16, and its long
     # convolutions are what macOS aborts. fp16 (with fp32 norms) gives the same output there and on an M5 Max.
     name = os.environ.get("KUKKIRI_LTX_VAE_DTYPE", "").lower()
     if name in VAE_DTYPES:
         return VAE_DTYPES[name], f"KUKKIRI_LTX_VAE_DTYPE={name}"
-    chip = _chip()
-    m = re.match(r"Apple M(\d+)", chip)
-    if m and int(m.group(1)) <= 2:
+    chip = _no_bf16()
+    if chip:
         return torch.float16, f"{chip} has no native bf16"
     return torch.bfloat16, ""
+
+
+def int8_pack() -> tuple[bool, str]:
+    # At kiyo-ltx's 6656 rows torch._weight_int8pack_mm reaches about 15 TFLOPS on an M5 Max, a dequantised bf16
+    # matmul 45-55. On an M2 Max it is the other way round (7.5 against 5), since its bf16 matmul is slow.
+    name = os.environ.get("KUKKIRI_MPS_INT8", "").lower()
+    if name in ("pack", "dense"):
+        return name == "pack", f"KUKKIRI_MPS_INT8={name}"
+    chip = _no_bf16()
+    return bool(chip), f"{chip} has no fast bf16 matmul" if chip else ""
 
 
 def scale() -> float:

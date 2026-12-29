@@ -127,9 +127,10 @@ parses its output.
       clip runs as 3 windows of 96, 96 and 24 frames; a 96-frame window takes 18–19 s: VAE encode about 2–2.6 s, 2
       denoising steps of about 6.5–7 s, VAE decode about 2 s. With `_weight_int8pack_mm` the steps were about 14 s
       each (window 32–34 s), and before the NCDHW VAE the window was 51–55 s.
-    - M2 Max 64 GB, with the fp16 VAE and the old channels-last VAE: about 0.6 fps, about 133 s per window on average
-      (312 s remaster), so about 2.5× slower. With the bf16 VAE it was 200–300 s per window (714 s remaster). Not yet
-      measured with the NCDHW VAE or the dequantised linears.
+    - M2 Max 64 GB, with the fp16 VAE, the NCDHW VAE and int8pack: a 96-frame window takes about 97 s (encode 12.8 s,
+      2 steps of 36 s, decode 11.5 s), so about 5× the M5. With the old channels-last VAE it was about 133 s (312 s
+      remaster), and with the bf16 VAE 200–300 s (714 s remaster). The dequantised bf16 linears made the M2's steps
+      46 s (window 117 s, pipeline "done" 297 s), so M1/M2 keep int8pack (below).
     - The CLI note still says "about 1 frame a second".
   - `KUKKIRI_TIMING=1` logs one "kiyo-ltx timing:" line per window (encode, each step, decode, GPU memory) and one
     for the transformer load (read about 7 s, int8 LoRA merge about 4 s). It synchronises the GPU between phases,
@@ -152,7 +153,8 @@ parses its output.
     - The split pieces got about 9× shorter, and their commits then cost about 25 % of the VAE. So `mps_split._conv`
       gives a contiguous 16-bit weight `NCDHW_CONV` (4) times the budget, about 5 ms a piece on the M5. fp32 convs
       keep the old budget. The 4× costs about 1 GB of driver memory (18.5 → 19.5 GB) and saves about 0.8 s a window.
-    - Not yet checked for aborts on the M2 Max.
+    - On the M2 Max encode 32 → 12.8 s and decode 27 → 11.5 s (2.5×; its fp16 VAE keeps the norms and encoder
+      down_blocks ≥ 5 in fp32). No aborts there with the machine in active use.
   - mps-sdpa 0.2.0 gives NaN on the M2 Max ("kiyo-ltx produced invalid values (NaN)"). It also prints "Failed to
     import MPS module", which comes from MPSGraph's MPS→ANE conversion. On the M5 Max it works, but it is no faster
     (kiyo-ltx always runs on a 512×512 canvas, whatever the region's size). So `ltx._mps_sdpa_off` turns it off on
@@ -161,7 +163,8 @@ parses its output.
 - The GUI on a Mac also hides the "Shut down" when-done action, VR, GPU memory and GPU time.
 - kiyo-ltx on MPS (0.19.8): the whole int8 transformer stays resident on the GPU (about 13.4 GB + VAE 1.45 GB). The
   LoRA is merged into the int8 weights by requantising. There is no block streaming or mapping.
-- Dequantised int8 linears (fork, MPS only; `KUKKIRI_MPS_INT8=pack` goes back to `torch._weight_int8pack_mm`):
+- Dequantised int8 linears (fork, MPS only; M3 and later; `mps_split.int8_pack()`, `KUKKIRI_MPS_INT8=pack|dense`
+  overrides it):
   - `_weight_int8pack_mm` is a kernel for a few rows (LLM decode). At kiyo-ltx's 6656 rows (3328 target + 3328
     reference tokens) it reaches only 15 TFLOPS on the M5. Dequantising the weight to bf16 and running a plain matmul
     reaches 45–55. The linears are about 150 TFLOP a step, so they went from 10 s to 3 s. Self-attention is only
@@ -173,7 +176,11 @@ parses its output.
   - Bigger row pieces (2× or 4× `LINEAR_MACS`) were slower: steps 7.6–8 s against 6.5–6.9 s.
   - PSNR against the int8pack output: 46.4 dB (same-setting runs agree at 45–47). Pipeline output against the
     original: 23.57 dB, unchanged.
-  - Not yet measured on the M2 Max, where the transformer still runs in bf16 without native bf16.
+  - M1/M2 keep `_weight_int8pack_mm` (same chip check as `vae_dtype`). The M2 Max has no fast bf16 matmul: per step
+    of linears int8pack bf16 19.7 s (7.5 TFLOPS), dequantised bf16 29.4 s (5.0), dequantised fp16 16.5 s (9.1).
+    Elementwise ops cost the same in bf16 and fp16 there.
+  - `LtxRestorer.__init__` sets the class attribute `Int8Linear.MPS_PACK` before the transformer is built, and logs
+    "int8 matmuls … on the Apple GPU".
 - Short GPU submissions (`mps_split.py`, kiyo-ltx on MPS only):
   - Cause: macOS aborts a Metal command buffer that holds the GPU too long while the display needs it ("Execution of
     the command buffer was aborted … Impacting Interactivity", visible in `log show`). PyTorch MPS doesn't raise. The

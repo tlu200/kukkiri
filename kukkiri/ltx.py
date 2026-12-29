@@ -31,9 +31,7 @@ LEAD_STRENGTH = 0.85
 class Int8Linear(torch.nn.Module):
 
     ROWS = 16384
-    # torch._weight_int8pack_mm is built for a few rows: at kiyo-ltx's 6656 it reaches about 15 TFLOPS on an M5 Max,
-    # against 45-55 for dequantising the weight and a plain matmul. KUKKIRI_MPS_INT8=pack uses it again.
-    MPS_PACK = os.environ.get("KUKKIRI_MPS_INT8", "").lower() == "pack"
+    MPS_PACK = False  # set by LtxRestorer from mps_split.int8_pack()
 
     def __init__(self, in_features: int, out_features: int, bias: bool) -> None:
         super().__init__()
@@ -761,6 +759,9 @@ class LtxRestorer:
             mps_vae = self.vae_dtype
             if why:
                 logger.info(f"kiyo-ltx: the VAE in {str(self.vae_dtype).removeprefix('torch.')} on the Apple GPU ({why})")
+            Int8Linear.MPS_PACK, why = mps_split.int8_pack()
+            how = "torch._weight_int8pack_mm" if Int8Linear.MPS_PACK else "dequantised to bf16"
+            logger.info(f"kiyo-ltx: int8 matmuls {how} on the Apple GPU" + (f" ({why})" if why else "") + " (KUKKIRI_MPS_INT8=pack|dense)")
         self.context = load_file(str(prompt))["video_encoding"].to(self.device, self.dtype)
         try:
             self.model = _load_transformer(tr, self.device, resident_blocks, (adapter or lora_path(weights_dir, version), extra) if extra else None,
