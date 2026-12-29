@@ -122,13 +122,14 @@ parses its output.
   - Refused below 36 GB RAM. No `--full-frame` and no `--vr`. Staged mode and resident blocks are off on MPS.
   - Measured on an 8 s 768×768 clip (torch SDPA), with quality on par with upstream's output on both machines and
     about 25 GB peak footprint:
-    - M5 Max 48 GB, with the NCDHW VAE (below): the whole run takes 95 s ("done:" line; 146 s before), and the CLI
-      shows 3.7–3.9 fps at the end. The clip runs as 3 windows of 96, 96 and 24 frames; a 96-frame window takes
-      32–34 s: VAE encode about 2–2.6 s, 2 denoising steps of about 14 s, VAE decode about 2 s. Before the NCDHW
-      VAE it was 51–55 s, with encode and decode about 12 s each.
+    - M5 Max 48 GB, with the NCDHW VAE and the dequantised int8 linears (both below): the whole run takes 61 s
+      ("done:" line; 95 s with the NCDHW VAE alone, 146 s before), and the CLI shows 6.5–6.7 fps at the end. The
+      clip runs as 3 windows of 96, 96 and 24 frames; a 96-frame window takes 18–19 s: VAE encode about 2–2.6 s, 2
+      denoising steps of about 6.5–7 s, VAE decode about 2 s. With `_weight_int8pack_mm` the steps were about 14 s
+      each (window 32–34 s), and before the NCDHW VAE the window was 51–55 s.
     - M2 Max 64 GB, with the fp16 VAE and the old channels-last VAE: about 0.6 fps, about 133 s per window on average
       (312 s remaster), so about 2.5× slower. With the bf16 VAE it was 200–300 s per window (714 s remaster). Not yet
-      measured with the NCDHW VAE.
+      measured with the NCDHW VAE or the dequantised linears.
     - The CLI note still says "about 1 frame a second".
   - `KUKKIRI_TIMING=1` logs one "kiyo-ltx timing:" line per window (encode, each step, decode, GPU memory) and one
     for the transformer load (read about 7 s, int8 LoRA merge about 4 s). It synchronises the GPU between phases,
@@ -158,9 +159,21 @@ parses its output.
     MPS by clearing ltx_core's `attention._mps_sdpa_opt` before the transformer is built. The log says "torch SDPA
     attention on the Apple GPU". `KUKKIRI_MPS_SDPA=1` uses it again.
 - The GUI on a Mac also hides the "Shut down" when-done action, VR, GPU memory and GPU time.
-- kiyo-ltx on MPS (0.19.8): the whole int8 transformer stays resident on the GPU (about 13.4 GB + VAE 1.45 GB), and
-  `torch._weight_int8pack_mm` does the matmuls. The LoRA is merged into the int8 weights by requantising. There is no
-  block streaming or mapping.
+- kiyo-ltx on MPS (0.19.8): the whole int8 transformer stays resident on the GPU (about 13.4 GB + VAE 1.45 GB). The
+  LoRA is merged into the int8 weights by requantising. There is no block streaming or mapping.
+- Dequantised int8 linears (fork, MPS only; `KUKKIRI_MPS_INT8=pack` goes back to `torch._weight_int8pack_mm`):
+  - `_weight_int8pack_mm` is a kernel for a few rows (LLM decode). At kiyo-ltx's 6656 rows (3328 target + 3328
+    reference tokens) it reaches only 15 TFLOPS on the M5. Dequantising the weight to bf16 and running a plain matmul
+    reaches 45–55. The linears are about 150 TFLOP a step, so they went from 10 s to 3 s. Self-attention is only
+    about 0.8 s a step.
+  - `Int8Linear.forward` dequantises per call (at most 128 MB of bf16, for the FF), so memory is unchanged: 19.5 GB
+    driver, 23.4 GB peak footprint. Keeping the whole transformer dense in bf16 is no faster and needs about 42 GB.
+  - `mps_split._dequantized_rows` dequantises once and then splits the rows. A `FeedForward` that holds such
+    linears is no longer split as a whole, because each piece would dequantise again.
+  - Bigger row pieces (2× or 4× `LINEAR_MACS`) were slower: steps 7.6–8 s against 6.5–6.9 s.
+  - PSNR against the int8pack output: 46.4 dB (same-setting runs agree at 45–47). Pipeline output against the
+    original: 23.57 dB, unchanged.
+  - Not yet measured on the M2 Max, where the transformer still runs in bf16 without native bf16.
 - Short GPU submissions (`mps_split.py`, kiyo-ltx on MPS only):
   - Cause: macOS aborts a Metal command buffer that holds the GPU too long while the display needs it ("Execution of
     the command buffer was aborted … Impacting Interactivity", visible in `log show`). PyTorch MPS doesn't raise. The
@@ -172,7 +185,7 @@ parses its output.
   - Unsplit, even the M5 gives a different (still plausible) output from run to run with the same seed: 27 dB apart.
     Split runs agree with each other at 46–47 dB.
   - Fix: `mps_split.install` splits each big op into pieces of about 10 ms on the M5:
-    - int8 linears and FeedForward by rows;
+    - int8 linears by rows (after one dequant per call), other linears and FeedForward by rows;
     - attention by query chunks;
     - VAE `Conv3d` by frames and output channels;
     - PixelNorm and SiLU by frames.

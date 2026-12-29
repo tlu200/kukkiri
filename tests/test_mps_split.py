@@ -118,6 +118,82 @@ def test_int8_linear_rows_match(commits):
     assert len(commits) == 7
 
 
+class Int8Linear(torch.nn.Module):
+    MPS_PACK = False
+
+    def __init__(self, i, o):
+        super().__init__()
+        self.in_features, self.out_features = i, o
+        self.weight = torch.randint(-127, 127, (o, i), dtype=torch.int8)
+        self.weight_scale = torch.rand(o) / 100
+        self.dequants = 0
+
+    def dequantized(self, dtype):
+        self.dequants += 1
+        return self.weight.to(dtype) * self.weight_scale.to(dtype)[:, None]
+
+    def forward(self, x, dense=None):
+        return x @ (self.dequantized(x.dtype) if dense is None else dense).t()
+
+
+def test_dequantized_rows_dequantize_once(commits):
+    torch.manual_seed(0)
+    lin = Int8Linear(64, 32)
+    x = torch.randn(2, 50, 64)
+    want = lin(x)
+    lin.dequants = 0
+    mps_split._dequantized_rows(lin, 64 * 32, 1e-9)
+    got = lin(x)
+    assert got.shape == want.shape and torch.allclose(got, want, atol=1e-6)
+    assert lin.dequants == 1 and len(commits) == 7
+    commits.clear()
+    whole = Int8Linear(64, 32)
+    mps_split._dequantized_rows(whole, 64 * 32, 1.0)
+    whole(x)
+    assert len(commits) == 1
+
+
+def test_install_dense_feed_forward(commits, monkeypatch):
+    class FeedForward(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.net = torch.nn.Sequential(Int8Linear(8, 32), torch.nn.GELU(), Int8Linear(32, 8))
+
+        def forward(self, x):
+            return self.net(x)
+
+    ff = FeedForward()
+    x = torch.randn(1, 40, 8)
+    want = ff(x)
+    monkeypatch.setattr(mps_split, "LINEAR_MACS", 32 * 8 * 16)
+    monkeypatch.setenv("KUKKIRI_MPS_SPLIT", "1")
+    assert mps_split.install(ff)
+    assert "forward" not in vars(ff) and "forward" in vars(ff.net[0]) and "forward" in vars(ff.net[2])
+    ff.net[0].dequants = ff.net[2].dequants = 0
+    assert torch.allclose(ff(x), want, atol=1e-5)
+    assert ff.net[0].dequants == ff.net[2].dequants == 1
+    assert len(commits) == 2 * 3
+
+
+@pytest.mark.skipif(not torch.backends.mps.is_available(), reason="the dequantised and packed int8 paths are MPS only")
+def test_int8_linear_dequantized_matches_pack(monkeypatch):
+    ltx = pytest.importorskip("kukkiri.ltx")
+    torch.manual_seed(0)
+    lin = ltx.Int8Linear(256, 128, True)
+    lin.weight = torch.randint(-127, 127, (128, 256), dtype=torch.int8)
+    lin.weight_scale = torch.rand(128) / 100
+    lin.bias = torch.nn.Parameter(torch.randn(128, dtype=torch.bfloat16), False)
+    lin.to("mps")
+    x = torch.randn(1, 300, 256, dtype=torch.bfloat16, device="mps")
+    monkeypatch.setattr(ltx.Int8Linear, "MPS_PACK", True)
+    pack = lin(x).float()
+    monkeypatch.setattr(ltx.Int8Linear, "MPS_PACK", False)
+    dense = lin(x).float()
+    assert dense.shape == (1, 300, 128)
+    assert (dense - pack).abs().max() <= 0.02 * pack.abs().max()
+    assert torch.equal(lin(x, lin.dequantized(torch.bfloat16)), lin(x))
+
+
 def test_install_and_off(commits, monkeypatch):
     class FeedForward(torch.nn.Module):
         def __init__(self):

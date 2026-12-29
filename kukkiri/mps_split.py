@@ -97,6 +97,26 @@ def _rows(m: torch.nn.Module, per_row: int, s: float) -> None:
     m.forward = call
 
 
+def _dense(m: torch.nn.Module) -> bool:
+    return type(m).__name__ == "Int8Linear" and not getattr(m, "MPS_PACK", True) and callable(getattr(m, "dequantized", None))
+
+
+def _dequantized_rows(m: torch.nn.Module, per_row: int, s: float) -> None:
+    # Dequantise once per call, then split the rows: splitting outside forward would dequantise for every piece.
+    fwd = m.forward
+    n = max(MIN_ROWS, int(LINEAR_MACS * s) // max(1, per_row))
+
+    def call(x):
+        rows = x.reshape(-1, x.shape[-1])
+        if rows.shape[0] <= n:
+            return commit(fwd(x))
+        w = m.dequantized(x.dtype)
+        y = torch.cat([commit(fwd(part, w)) for part in rows.split(n)])
+        return y.reshape(*x.shape[:-1], y.shape[-1])
+
+    m.forward = call
+
+
 def _attention(fn, s: float):
     def call(q, k, v, heads, *mask):
         n = max(MIN_QUERIES, int(ATTENTION_MACS * s) // max(1, k.shape[1] * q.shape[-1]))
@@ -231,7 +251,9 @@ def install(model: torch.nn.Module, *vae: torch.nn.Module) -> bool:
         return False
     for m in model.modules():
         name = type(m).__name__
-        if name == "FeedForward" or isinstance(m, torch.nn.Linear) or name in ("Int8Linear", "NvFp4Linear"):
+        if _dense(m):
+            _dequantized_rows(m, _per_row_cost(m), s)
+        elif (name == "FeedForward" and not any(map(_dense, m.modules()))) or isinstance(m, torch.nn.Linear) or name in ("Int8Linear", "NvFp4Linear"):
             _rows(m, _per_row_cost(m), s)
         for slot in ("attention_function", "masked_attention_function"):
             fn = getattr(m, slot, None)

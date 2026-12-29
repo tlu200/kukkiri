@@ -31,6 +31,9 @@ LEAD_STRENGTH = 0.85
 class Int8Linear(torch.nn.Module):
 
     ROWS = 16384
+    # torch._weight_int8pack_mm is built for a few rows: at kiyo-ltx's 6656 it reaches about 15 TFLOPS on an M5 Max,
+    # against 45-55 for dequantising the weight and a plain matmul. KUKKIRI_MPS_INT8=pack uses it again.
+    MPS_PACK = os.environ.get("KUKKIRI_MPS_INT8", "").lower() == "pack"
 
     def __init__(self, in_features: int, out_features: int, bias: bool) -> None:
         super().__init__()
@@ -42,12 +45,17 @@ class Int8Linear(torch.nn.Module):
         self.register_buffer("lora_b", None)
         self.lora_scale = 0.0
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
+    def dequantized(self, dtype: torch.dtype) -> torch.Tensor:
+        return self.weight.to(dtype) * self.weight_scale.to(dtype)[:, None]
+
+    def forward(self, x: torch.Tensor, dense: torch.Tensor | None = None) -> torch.Tensor:
         rows = x.reshape(-1, x.shape[-1])
-        if rows.shape[0] > self.ROWS:
+        if rows.device.type == "mps" and not self.MPS_PACK:
+            y = rows @ (self.dequantized(rows.dtype) if dense is None else dense).t()
+        elif rows.shape[0] > self.ROWS:
             y = torch.cat([self.forward(part) for part in rows.split(self.ROWS)])
             return y.reshape(*x.shape[:-1], self.out_features)
-        if rows.device.type == "mps":
+        elif rows.device.type == "mps":
             y = torch._weight_int8pack_mm(rows, self.weight, self.weight_scale.to(rows.dtype))
         elif rows.shape[0] <= 16:
             y = rows.float() @ (self.weight.float() * self.weight_scale[:, None]).t()
