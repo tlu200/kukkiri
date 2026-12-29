@@ -127,10 +127,11 @@ parses its output.
       clip runs as 3 windows of 96, 96 and 24 frames; a 96-frame window takes 18–19 s: VAE encode about 2–2.6 s, 2
       denoising steps of about 6.5–7 s, VAE decode about 2 s. With `_weight_int8pack_mm` the steps were about 14 s
       each (window 32–34 s), and before the NCDHW VAE the window was 51–55 s.
-    - M2 Max 64 GB, with the fp16 VAE, the NCDHW VAE and int8pack: a 96-frame window takes about 97 s (encode 12.8 s,
-      2 steps of 36 s, decode 11.5 s), so about 5× the M5. With the old channels-last VAE it was about 133 s (312 s
-      remaster), and with the bf16 VAE 200–300 s (714 s remaster). The dequantised bf16 linears made the M2's steps
-      46 s (window 117 s, pipeline "done" 297 s), so M1/M2 keep int8pack (below).
+    - M2 Max 64 GB, with the fp16 VAE, the NCDHW VAE and the fp16 linears (below): a 96-frame window takes about 84 s
+      (encode 12.8 s, 2 steps of 29.3–29.7 s, decode 11.6 s), so about 4.6× the M5. The whole run takes 219 s
+      ("done:"; 252 s with int8pack, whose steps are 36 s). With the old channels-last VAE a window was about 133 s
+      (312 s remaster), and with the bf16 VAE 200–300 s (714 s remaster). The dequantised bf16 linears made the M2's
+      steps 46 s (window 117 s, "done" 297 s).
     - The CLI note still says "about 1 frame a second".
   - `KUKKIRI_TIMING=1` logs one "kiyo-ltx timing:" line per window (encode, each step, decode, GPU memory) and one
     for the transformer load (read about 7 s, int8 LoRA merge about 4 s). It synchronises the GPU between phases,
@@ -163,7 +164,7 @@ parses its output.
 - The GUI on a Mac also hides the "Shut down" when-done action, VR, GPU memory and GPU time.
 - kiyo-ltx on MPS (0.19.8): the whole int8 transformer stays resident on the GPU (about 13.4 GB + VAE 1.45 GB). The
   LoRA is merged into the int8 weights by requantising. There is no block streaming or mapping.
-- Dequantised int8 linears (fork, MPS only; the default on M3 and later; `mps_split.int8_mode()`,
+- Dequantised int8 linears (fork, MPS only; `mps_split.int8_mode()`: bf16 `dense` on M3 and later, `fp16` on M1/M2;
   `KUKKIRI_MPS_INT8=pack|dense|fp16` overrides it):
   - `_weight_int8pack_mm` is a kernel for a few rows (LLM decode). At kiyo-ltx's 6656 rows (3328 target + 3328
     reference tokens) it reaches only 15 TFLOPS on the M5. Dequantising the weight to bf16 and running a plain matmul
@@ -176,15 +177,17 @@ parses its output.
   - Bigger row pieces (2× or 4× `LINEAR_MACS`) were slower: steps 7.6–8 s against 6.5–6.9 s.
   - PSNR against the int8pack output: 46.4 dB (same-setting runs agree at 45–47). Pipeline output against the
     original: 23.57 dB, unchanged.
-  - M1/M2 keep `_weight_int8pack_mm` (same chip check as `vae_dtype`). The M2 Max has no fast bf16 matmul: per step
-    of linears int8pack bf16 19.7 s (7.5 TFLOPS), dequantised bf16 29.4 s (5.0), dequantised fp16 16.5 s (9.1).
-    Elementwise ops cost the same in bf16 and fp16 there.
-  - `KUKKIRI_MPS_INT8=fp16` (opt-in, meant for M1/M2): dequantise to fp16, run `x.half() @ w16.t()` with the
-    output back in bf16, and fp16 attention (`_fp16_attention`, applied after `mps_split.install`).
+  - M1/M2 (same chip check as `vae_dtype`) have no fast bf16 matmul. Per step of linears on the M2 Max: int8pack
+    bf16 19.7 s (7.5 TFLOPS), dequantised bf16 29.4 s (5.0), dequantised fp16 16.5 s (9.1). Elementwise ops cost the
+    same in bf16 and fp16 there.
+  - `fp16` mode (the M1/M2 default): dequantise to fp16, run `x.half() @ w16.t()` with the output back in bf16, and
+    fp16 attention (`_fp16_attention`, applied after `mps_split.install`).
+    - On the M2 Max the steps go from 36.2 s (int8pack) to 29.3 s, and the window from 97 to 84 s.
+    - PSNR against int8pack: 46.7 dB on the M2, 45.8 dB on the M5 (where it takes 17.3 s a window, no faster than
+      bf16). Pipeline output against the original: 23.575 dB for both on the M2.
+    - No aborts or retries on the M2 with the machine in active use.
     - On the M5 the fp16 linears see at most |input| 152 and |output| about 1970, so about 33× headroom to 65504,
-      with 0 non-finite values.
-    - PSNR against int8pack is 45.8 dB, and the window takes 17.3 s there.
-    - Its speed on the M2 is not measured yet.
+      with 0 non-finite values (strawberry clip only). `check_step` and the NaN checks remain the guard.
   - `LtxRestorer.__init__` sets the class attribute `Int8Linear.MPS_MODE` (pack | dense | fp16) before the
     transformer is built, and logs "int8 matmuls … on the Apple GPU".
 - Short GPU submissions (`mps_split.py`, kiyo-ltx on MPS only):
@@ -237,8 +240,8 @@ parses its output.
 - `kukkiri check --model kiyo-ltx-*` on a Mac follows the `_restore` gate: fail below `MAC_LTX_MIN_GB` or without
   ltx_core, otherwise info ("experimental and slow").
 - Known Mac kiyo-ltx gaps found so far (not fixed yet):
-  - The stall watchdog (`KUKKIRI_STALL_S`, 900 s) may kill slow LTX clips. On the M2 Max a window takes about 133 s
-    with the fp16 VAE (it was up to about 300 s with bf16). Larger regions may still go past 900 s on slow chips: use
+  - The stall watchdog (`KUKKIRI_STALL_S`, 900 s) may kill slow LTX clips. On the M2 Max a window takes about 84 s
+    now (it was up to about 300 s with the bf16 VAE). Slower chips may still go past 900 s: use
     `KUKKIRI_STALL_S=3600` there.
 
 ## Conventions

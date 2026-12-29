@@ -69,13 +69,13 @@ INT8_MODES = ("pack", "dense", "fp16")
 
 def int8_mode() -> tuple[str, str]:
     # At kiyo-ltx's 6656 rows torch._weight_int8pack_mm reaches about 15 TFLOPS on an M5 Max, a dequantised bf16
-    # matmul 45-55. On an M2 Max it is the other way round (7.5 against 5), since its bf16 matmul is slow; there a
-    # dequantised fp16 matmul reaches about 9 (fp16, with fp16 attention, keeps the M5's output at 46 dB).
+    # matmul 45-55. An M2 Max has no fast bf16 matmul (int8pack 7.5, dequantised bf16 5), but a dequantised fp16 one
+    # reaches about 9: with fp16 attention its steps go from 36 to 29 s, with the same output (46-47 dB).
     name = os.environ.get("KUKKIRI_MPS_INT8", "").lower()
     if name in INT8_MODES:
         return name, f"KUKKIRI_MPS_INT8={name}"
     chip = _no_bf16()
-    return ("pack", f"{chip} has no fast bf16 matmul") if chip else ("dense", "")
+    return ("fp16", f"{chip} has no fast bf16 matmul") if chip else ("dense", "")
 
 
 def scale() -> float:

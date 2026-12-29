@@ -351,15 +351,15 @@ def test_vae_dtype(monkeypatch, chip, env, want):
 
 
 @pytest.mark.parametrize("chip,env,want", [
-    ("Apple M1", "", "pack"),
-    ("Apple M2 Max", "", "pack"),
+    ("Apple M1", "", "fp16"),
+    ("Apple M2 Max", "", "fp16"),
     ("Apple M3 Pro", "", "dense"),
     ("Apple M5 Max", "", "dense"),
     ("", "", "dense"),
     ("Apple M2 Max", "dense", "dense"),
-    ("Apple M2 Max", "FP16", "fp16"),
-    ("Apple M5 Max", "PACK", "pack"),
-    ("Apple M2 Max", "nonsense", "pack"),
+    ("Apple M5 Max", "FP16", "fp16"),
+    ("Apple M2 Max", "PACK", "pack"),
+    ("Apple M2 Max", "nonsense", "fp16"),
 ])
 def test_int8_mode(monkeypatch, chip, env, want):
     monkeypatch.setattr(mps_split, "_chip", lambda: chip)
