@@ -64,14 +64,18 @@ def vae_dtype() -> tuple[torch.dtype, str]:
     return torch.bfloat16, ""
 
 
-def int8_pack() -> tuple[bool, str]:
+INT8_MODES = ("pack", "dense", "fp16")
+
+
+def int8_mode() -> tuple[str, str]:
     # At kiyo-ltx's 6656 rows torch._weight_int8pack_mm reaches about 15 TFLOPS on an M5 Max, a dequantised bf16
-    # matmul 45-55. On an M2 Max it is the other way round (7.5 against 5), since its bf16 matmul is slow.
+    # matmul 45-55. On an M2 Max it is the other way round (7.5 against 5), since its bf16 matmul is slow; there a
+    # dequantised fp16 matmul reaches about 9 (fp16, with fp16 attention, keeps the M5's output at 46 dB).
     name = os.environ.get("KUKKIRI_MPS_INT8", "").lower()
-    if name in ("pack", "dense"):
-        return name == "pack", f"KUKKIRI_MPS_INT8={name}"
+    if name in INT8_MODES:
+        return name, f"KUKKIRI_MPS_INT8={name}"
     chip = _no_bf16()
-    return bool(chip), f"{chip} has no fast bf16 matmul" if chip else ""
+    return ("pack", f"{chip} has no fast bf16 matmul") if chip else ("dense", "")
 
 
 def scale() -> float:
@@ -113,7 +117,7 @@ def _rows(m: torch.nn.Module, per_row: int, s: float) -> None:
 
 
 def _dense(m: torch.nn.Module) -> bool:
-    return type(m).__name__ == "Int8Linear" and not getattr(m, "MPS_PACK", True) and callable(getattr(m, "dequantized", None))
+    return type(m).__name__ == "Int8Linear" and getattr(m, "MPS_MODE", "pack") != "pack" and callable(getattr(m, "dequantized", None))
 
 
 def _dequantized_rows(m: torch.nn.Module, per_row: int, s: float) -> None:

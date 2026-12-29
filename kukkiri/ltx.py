@@ -31,7 +31,7 @@ LEAD_STRENGTH = 0.85
 class Int8Linear(torch.nn.Module):
 
     ROWS = 16384
-    MPS_PACK = False  # set by LtxRestorer from mps_split.int8_pack()
+    MPS_MODE = "dense"  # pack | dense | fp16, set by LtxRestorer from mps_split.int8_mode()
 
     def __init__(self, in_features: int, out_features: int, bias: bool) -> None:
         super().__init__()
@@ -44,12 +44,14 @@ class Int8Linear(torch.nn.Module):
         self.lora_scale = 0.0
 
     def dequantized(self, dtype: torch.dtype) -> torch.Tensor:
+        dtype = torch.float16 if self.MPS_MODE == "fp16" else dtype
         return self.weight.to(dtype) * self.weight_scale.to(dtype)[:, None]
 
     def forward(self, x: torch.Tensor, dense: torch.Tensor | None = None) -> torch.Tensor:
         rows = x.reshape(-1, x.shape[-1])
-        if rows.device.type == "mps" and not self.MPS_PACK:
-            y = rows @ (self.dequantized(rows.dtype) if dense is None else dense).t()
+        if rows.device.type == "mps" and self.MPS_MODE != "pack":
+            w = self.dequantized(rows.dtype) if dense is None else dense
+            y = rows.to(w.dtype) @ w.t()
         elif rows.shape[0] > self.ROWS:
             y = torch.cat([self.forward(part) for part in rows.split(self.ROWS)])
             return y.reshape(*x.shape[:-1], self.out_features)
@@ -759,9 +761,10 @@ class LtxRestorer:
             mps_vae = self.vae_dtype
             if why:
                 logger.info(f"kiyo-ltx: the VAE in {str(self.vae_dtype).removeprefix('torch.')} on the Apple GPU ({why})")
-            Int8Linear.MPS_PACK, why = mps_split.int8_pack()
-            how = "torch._weight_int8pack_mm" if Int8Linear.MPS_PACK else "dequantised to bf16"
-            logger.info(f"kiyo-ltx: int8 matmuls {how} on the Apple GPU" + (f" ({why})" if why else "") + " (KUKKIRI_MPS_INT8=pack|dense)")
+            Int8Linear.MPS_MODE, why = mps_split.int8_mode()
+            how = {"pack": "torch._weight_int8pack_mm", "dense": "dequantised to bf16",
+                   "fp16": "dequantised to fp16, with fp16 attention"}[Int8Linear.MPS_MODE]
+            logger.info(f"kiyo-ltx: int8 matmuls {how} on the Apple GPU" + (f" ({why})" if why else "") + " (KUKKIRI_MPS_INT8=pack|dense|fp16)")
         self.context = load_file(str(prompt))["video_encoding"].to(self.device, self.dtype)
         try:
             self.model = _load_transformer(tr, self.device, resident_blocks, (adapter or lora_path(weights_dir, version), extra) if extra else None,
@@ -798,6 +801,8 @@ class LtxRestorer:
                 logger.info("kiyo-ltx: the VAE's convolutions in NCDHW layout on the Apple GPU (KUKKIRI_MPS_VAE_NCDHW=0 turns it off)")
             if mps_split.install(self.model, self.encoder, self.decoder):
                 logger.info("kiyo-ltx: big GPU ops split into short submissions on the Apple GPU (KUKKIRI_MPS_SPLIT=0 turns it off)")
+            if Int8Linear.MPS_MODE == "fp16":
+                _fp16_attention(self.model)
         if compile:
             from ltx_core.model.transformer.compiling import CompilationConfig, compile_transformer
 

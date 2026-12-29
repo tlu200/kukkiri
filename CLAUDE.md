@@ -163,8 +163,8 @@ parses its output.
 - The GUI on a Mac also hides the "Shut down" when-done action, VR, GPU memory and GPU time.
 - kiyo-ltx on MPS (0.19.8): the whole int8 transformer stays resident on the GPU (about 13.4 GB + VAE 1.45 GB). The
   LoRA is merged into the int8 weights by requantising. There is no block streaming or mapping.
-- Dequantised int8 linears (fork, MPS only; M3 and later; `mps_split.int8_pack()`, `KUKKIRI_MPS_INT8=pack|dense`
-  overrides it):
+- Dequantised int8 linears (fork, MPS only; the default on M3 and later; `mps_split.int8_mode()`,
+  `KUKKIRI_MPS_INT8=pack|dense|fp16` overrides it):
   - `_weight_int8pack_mm` is a kernel for a few rows (LLM decode). At kiyo-ltx's 6656 rows (3328 target + 3328
     reference tokens) it reaches only 15 TFLOPS on the M5. Dequantising the weight to bf16 and running a plain matmul
     reaches 45–55. The linears are about 150 TFLOP a step, so they went from 10 s to 3 s. Self-attention is only
@@ -179,8 +179,14 @@ parses its output.
   - M1/M2 keep `_weight_int8pack_mm` (same chip check as `vae_dtype`). The M2 Max has no fast bf16 matmul: per step
     of linears int8pack bf16 19.7 s (7.5 TFLOPS), dequantised bf16 29.4 s (5.0), dequantised fp16 16.5 s (9.1).
     Elementwise ops cost the same in bf16 and fp16 there.
-  - `LtxRestorer.__init__` sets the class attribute `Int8Linear.MPS_PACK` before the transformer is built, and logs
-    "int8 matmuls … on the Apple GPU".
+  - `KUKKIRI_MPS_INT8=fp16` (opt-in, meant for M1/M2): dequantise to fp16, run `x.half() @ w16.t()` with the
+    output back in bf16, and fp16 attention (`_fp16_attention`, applied after `mps_split.install`).
+    - On the M5 the fp16 linears see at most |input| 152 and |output| about 1970, so about 33× headroom to 65504,
+      with 0 non-finite values.
+    - PSNR against int8pack is 45.8 dB, and the window takes 17.3 s there.
+    - Its speed on the M2 is not measured yet.
+  - `LtxRestorer.__init__` sets the class attribute `Int8Linear.MPS_MODE` (pack | dense | fp16) before the
+    transformer is built, and logs "int8 matmuls … on the Apple GPU".
 - Short GPU submissions (`mps_split.py`, kiyo-ltx on MPS only):
   - Cause: macOS aborts a Metal command buffer that holds the GPU too long while the display needs it ("Execution of
     the command buffer was aborted … Impacting Interactivity", visible in `log show`). PyTorch MPS doesn't raise. The

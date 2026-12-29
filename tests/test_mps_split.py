@@ -119,7 +119,7 @@ def test_int8_linear_rows_match(commits):
 
 
 class Int8Linear(torch.nn.Module):
-    MPS_PACK = False
+    MPS_MODE = "dense"
 
     def __init__(self, i, o):
         super().__init__()
@@ -185,13 +185,15 @@ def test_int8_linear_dequantized_matches_pack(monkeypatch):
     lin.bias = torch.nn.Parameter(torch.randn(128, dtype=torch.bfloat16), False)
     lin.to("mps")
     x = torch.randn(1, 300, 256, dtype=torch.bfloat16, device="mps")
-    monkeypatch.setattr(ltx.Int8Linear, "MPS_PACK", True)
+    monkeypatch.setattr(ltx.Int8Linear, "MPS_MODE", "pack")
     pack = lin(x).float()
-    monkeypatch.setattr(ltx.Int8Linear, "MPS_PACK", False)
-    dense = lin(x).float()
-    assert dense.shape == (1, 300, 128)
-    assert (dense - pack).abs().max() <= 0.02 * pack.abs().max()
-    assert torch.equal(lin(x, lin.dequantized(torch.bfloat16)), lin(x))
+    for mode, dtype in (("dense", torch.bfloat16), ("fp16", torch.float16)):
+        monkeypatch.setattr(ltx.Int8Linear, "MPS_MODE", mode)
+        assert lin.dequantized(torch.bfloat16).dtype == dtype
+        y = lin(x)
+        assert y.dtype == torch.bfloat16 and y.shape == (1, 300, 128)
+        assert (y.float() - pack).abs().max() <= 0.02 * pack.abs().max()
+        assert torch.equal(lin(x, lin.dequantized(torch.bfloat16)), y)
 
 
 def test_install_and_off(commits, monkeypatch):
@@ -349,18 +351,28 @@ def test_vae_dtype(monkeypatch, chip, env, want):
 
 
 @pytest.mark.parametrize("chip,env,want", [
-    ("Apple M1", "", True),
-    ("Apple M2 Max", "", True),
-    ("Apple M3 Pro", "", False),
-    ("Apple M5 Max", "", False),
-    ("", "", False),
-    ("Apple M2 Max", "dense", False),
-    ("Apple M5 Max", "PACK", True),
-    ("Apple M2 Max", "nonsense", True),
+    ("Apple M1", "", "pack"),
+    ("Apple M2 Max", "", "pack"),
+    ("Apple M3 Pro", "", "dense"),
+    ("Apple M5 Max", "", "dense"),
+    ("", "", "dense"),
+    ("Apple M2 Max", "dense", "dense"),
+    ("Apple M2 Max", "FP16", "fp16"),
+    ("Apple M5 Max", "PACK", "pack"),
+    ("Apple M2 Max", "nonsense", "pack"),
 ])
-def test_int8_pack(monkeypatch, chip, env, want):
+def test_int8_mode(monkeypatch, chip, env, want):
     monkeypatch.setattr(mps_split, "_chip", lambda: chip)
     monkeypatch.setenv("KUKKIRI_MPS_INT8", env)
-    pack, why = mps_split.int8_pack()
-    assert pack is want
-    assert bool(why) == (want or env.lower() == "dense")
+    mode, why = mps_split.int8_mode()
+    assert mode == want
+    assert bool(why) == (want != "dense" or env.lower() == "dense")
+
+
+def test_pack_is_not_dense():
+    lin = Int8Linear(8, 8)
+    assert mps_split._dense(lin)
+    lin.MPS_MODE = "fp16"
+    assert mps_split._dense(lin)
+    lin.MPS_MODE = "pack"
+    assert not mps_split._dense(lin)
