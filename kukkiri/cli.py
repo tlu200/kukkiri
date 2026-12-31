@@ -47,6 +47,15 @@ def _seconds(text: str) -> float:
     return total
 
 
+def _section(text: str) -> tuple[str, str | None]:
+    from kukkiri.splice import parse_section
+
+    try:
+        return parse_section(text)
+    except ValueError as e:
+        raise argparse.ArgumentTypeError(f"{e} (START+DURATION, each in seconds, mm:ss or hh:mm:ss)")
+
+
 def _percent(text: str) -> float:
     import argparse
 
@@ -101,7 +110,7 @@ def _windows_nvidia_adapters() -> list[tuple[str, float]] | None:
     return found
 
 
-_NOT_SHOWN = {"input", "output", "model", "weights", "ffmpeg", "verbose", "cmd", "live"}
+_NOT_SHOWN = {"input", "output", "model", "weights", "ffmpeg", "verbose", "cmd", "live", "into"}
 
 
 def _options(args) -> str:
@@ -369,6 +378,9 @@ def _restore(args) -> int:
     if _live_problem(args):
         print(f"error: {_live_problem(args)}", file=sys.stderr)
         return 1
+    if _sections_problem(args):
+        print(f"error: {_sections_problem(args)}", file=sys.stderr)
+        return 1
     if _patch_problem(args):
         print(f"error: {_patch_problem(args)}", file=sys.stderr)
         return 1
@@ -456,8 +468,9 @@ def _restore(args) -> int:
         return 1
     from kukkiri import health
 
-    health.hide_names(v.stem for v in videos)
-    health.hide_names({str(v.parent.resolve()) for v in videos} | ({str(Path(args.output).resolve())} if args.output else set()),
+    into = [Path(args.into)] if getattr(args, "into", None) else []
+    health.hide_names([v.stem for v in videos] + [p.stem for p in into])
+    health.hide_names({str(v.parent.resolve()) for v in videos + into} | ({str(Path(args.output).resolve())} if args.output else set()),
                       "folder")
     if len(args.input) == 1 and len(videos) == 1 and not Path(args.input[0]).is_dir():
         src = videos[0]
@@ -467,7 +480,11 @@ def _restore(args) -> int:
             dst = Path(out) / f"{src.stem}{_tag(args)}.mp4"
         else:
             dst = Path(out) if out else src.with_name(f"{src.stem}{_tag(args)}.mp4")
+        if getattr(args, "into", None):
+            dst = _into_output(Path(args.into), out)
         try:
+            if getattr(args, "into", None):
+                return _restore_into(src, dst, args)
             return (_add_mosaic_one if args.cmd == "add-mosaic" else _restore_one)(src, dst, args)
         except (FFmpegError, MemoryError, NotEnoughDisk, Explained) as e:
             from kukkiri.health import log_hint
@@ -537,6 +554,155 @@ def _patch_problem(args) -> str | None:
                                 ("--full-frame", args.full_frame), ("--gpus", getattr(args, "gpus", None)),
                                 ("--max-1080p", args.max_1080p)) if on]
     return f"--patch does not work with {', '.join(no)} yet" if no else None
+
+
+def _sections_problem(args) -> str | None:
+    sections, into = getattr(args, "section", None) or [], getattr(args, "into", None)
+    if sections and (args.start or args.duration):
+        return "give the parts with --section, or one part with --start / --duration, not both"
+    if not into:
+        if len(sections) > 1:
+            return ("--section more than once needs --into PREV, the earlier restore to put the parts into; to restore "
+                    "parts as separate videos, run once per part")
+        if sections:
+            args.start, args.duration = sections[0]
+            args.section = None
+        return None
+    if not sections and (args.start or args.duration):
+        args.section, args.start, args.duration = [(args.start or "0", args.duration)], None, None
+    if not args.section:
+        return "--into needs the parts to restore again: --section START+DURATION (or --start / --duration)"
+    if len(args.input) != 1 or Path(args.input[0]).is_dir():
+        return "--into takes one video: the original that PREV was restored from"
+    if not Path(into).is_file():
+        return f"--into {into}: that file was not found"
+    if Path(into).resolve() == Path(args.input[0]).resolve():
+        return "--into is the earlier restore of the video, not the video itself"
+    no = [flag for flag, on in (("--patch", getattr(args, "patch", False)), ("--live", getattr(args, "live", None)),
+                                ("--previews", args.previews), ("--gpus", getattr(args, "gpus", None)),
+                                ("--vr", getattr(args, "vr", None))) if on]
+    return f"--into does not work with {', '.join(no)} yet" if no else None
+
+
+INTO_TAG = ".fixed"
+
+
+def _into_output(prev: Path, out: str | None) -> Path:
+    name = f"{prev.stem}{INTO_TAG}{prev.suffix}"
+    if out and (Path(out).is_dir() or out.endswith(("/", "\\"))):
+        Path(out).mkdir(parents=True, exist_ok=True)
+        return Path(out) / name
+    return Path(out) if out else prev.with_name(name)
+
+
+def _match_prev(src: Path, prev: Path, args) -> None:
+    from types import SimpleNamespace
+
+    from kukkiri.remaster import _output_size, stream_rate
+    from kukkiri.splice import SpliceMismatch, _rate_hint, _same_rate, stream
+    from kukkiri.video_io import probe
+    from kukkiri.weights import is_ltx, version_of
+
+    p, o = stream(prev), probe(src)
+    want, ltx = float(p["rate"] or p["fps"]), is_ltx(version_of(args.model))
+
+    def rate(keep: bool) -> float:
+        fps, stride = stream_rate(o, SimpleNamespace(max_fps=0.0 if keep else None, ltx=ltx), src.name, src)
+        return fps / stride
+
+    if not _same_rate(rate(args.keep_fps), want):
+        if args.keep_fps or not _same_rate(rate(True), want):
+            raise SpliceMismatch(f"{prev.name} is {want:.3f} fps, and {args.model} restores {src.name} at "
+                                 f"{rate(args.keep_fps):.3f} fps: " + _rate_hint(rate(args.keep_fps), want))
+        args.keep_fps = True
+        print(f"note: {prev.name} has the full {want:.3f} fps, so the parts are restored at it too (--keep-fps)",
+              file=sys.stderr)
+
+    def size(capped: bool) -> tuple[int, int]:
+        return _output_size(o["height"], o["width"], 1920 * 1088 if capped else None) or (o["height"], o["width"])
+
+    capped = args.max_1080p or _small_gpus(args)
+    if size(capped) != (p["height"], p["width"]):
+        if capped or size(True) != (p["height"], p["width"]):
+            raise SpliceMismatch(f"{prev.name} is {p['width']}x{p['height']}, and the parts would be restored at "
+                                 f"{size(capped)[1]}x{size(capped)[0]}: it is not a restore of {src.name}"
+                                 + (", or it was not restored at 1080p" if capped else ""))
+        args.max_1080p = True
+        print(f"note: {prev.name} was restored at 1080p, so the parts are too (--max-1080p)", file=sys.stderr)
+
+
+def _restore_into(src: Path, dst: Path, args) -> int:
+    import time
+
+    from kukkiri import splice
+    from kukkiri.remaster import _MODEL_CACHE, _free_previous_models, remaster
+    from kukkiri.video_io import _keyframe_before, cut_section, probe
+
+    prev, weights, t0 = Path(args.into), Path(args.weights), time.monotonic()
+    _match_prev(src, prev, args)
+    info = probe(src)
+    length = info["video_duration"] or info["duration"]
+    asked = []
+    for start, duration in args.section:
+        a = splice.seconds(start)
+        if a >= length:
+            raise Explained(f"--section {start}: {src.name} is only {splice.clock(length)} long")
+        b = min(a + splice.seconds(duration), length) if duration else length
+        key = _keyframe_before(src, a) if a > 0 else 0.0
+        asked.append((min(a, key if key is not None else a), a, b))
+    groups = splice.merge([(k, b) for k, _, b in asked])
+    starts = [min(a for k, a, _ in asked if k == g) for g, _ in groups]
+    spans = ", ".join(f"{splice.clock(a)}-{splice.clock(b)}" for (_, b), a in zip(groups, starts))
+    print(f"restoring {len(groups)} part{'s' if len(groups) > 1 else ''} again, into {prev.name}: {spans}"
+          + (f" (parts less than {splice.MERGE_GAP_S:g} s apart are restored as one)" if len(groups) < len(asked) else ""),
+          file=sys.stderr)
+    part_rate = splice.part_bitrate(prev)
+    keep = os.environ.get("KUKKIRI_KEEP_MODELS")
+    os.environ["KUKKIRI_KEEP_MODELS"] = "1"
+    try:
+        with tempfile.TemporaryDirectory(prefix="kukkiri_into_", ignore_cleanup_errors=True) as tmp:
+            parts = []
+            for i, ((_, b), a) in enumerate(zip(groups, starts), 1):
+                whole = b >= length - 1e-3
+                print(f"part {i} of {len(groups)}: cutting {splice.clock(a)}-{splice.clock(b)}", file=sys.stderr)
+                began = time.monotonic()
+
+                def progress(done: float) -> None:
+                    left = (time.monotonic() - began) * (1 - done) / done / 60 if done else 0
+                    eta = f", {left:.1f} min left" if left >= 0.1 else ""
+                    print(f"\rcut: {done * 100:5.1f}%{eta}   ", end="", file=sys.stderr, flush=True)
+
+                cut, begins = cut_section(src, Path(tmp) / f"cut{i}.mp4", a, None if whole else b - a + splice.CUT_MARGIN_S,
+                                          ffmpeg=args.ffmpeg, progress=progress)
+                print(file=sys.stderr)
+                out = Path(tmp) / f"part{i}.mp4"
+                _run_remaster(remaster, cut, out, weights, args, original=src, section=(begins, round(b - begins, 3)),
+                              part_bitrate=part_rate)
+                cut.unlink(missing_ok=True)
+                parts.append((out, begins, None if whole else b))
+            _MODEL_CACHE.clear()
+            _free_previous_models()
+            rate = (int(args.bitrate * 1e6) if getattr(args, "bitrate", None)
+                    else int((probe(prev).get("bit_rate") or 0) * QUALITY[getattr(args, "quality", "same")]) or None)
+            print(f"putting the parts into {prev.name} (it is encoded again once)", file=sys.stderr)
+            began = time.monotonic()
+
+            def spliced(k: int, n: int) -> None:
+                left = (time.monotonic() - began) * (n - k) / k / 60 if k else 0
+                eta = f", {left:.1f} min left" if left >= 0.1 else ""
+                print(f"\rsplice: {100 * k / n:5.1f}%{eta}   ", end="", file=sys.stderr, flush=True)
+
+            n, replaced = splice.splice(prev, parts, dst, src, ffmpeg=args.ffmpeg, bitrate=rate,
+                                        subtitles=_subtitle_source(prev, dst), progress=spliced)
+    finally:
+        _MODEL_CACHE.clear()
+        if keep is None:
+            os.environ.pop("KUKKIRI_KEEP_MODELS", None)
+        else:
+            os.environ["KUKKIRI_KEEP_MODELS"] = keep
+    print(f"\ndone: {dst} ({replaced} of {n} frames of {prev.name} restored again, {time.monotonic() - t0:.0f} s)",
+          file=sys.stderr)
+    return 0
 
 
 def _made_with(meta: dict) -> str:
@@ -688,7 +854,7 @@ def _fit_codec(src: Path, cfg):
 
 
 def _run_remaster(remaster, src: Path, dst: Path, weights: Path, args, original: Path | None = None,
-                  section: tuple | None = None) -> int:
+                  section: tuple | None = None, part_bitrate: int | None = None) -> int:
     import time
 
     print(_input_line(Path(original or src), Path(dst)) + (f", section {section[0]:g} s + {section[1] or 'to the end'}"
@@ -728,7 +894,8 @@ def _run_remaster(remaster, src: Path, dst: Path, weights: Path, args, original:
                          sensitivity=args.sensitivity, threshold=getattr(args, "threshold", None),
                          ltx=is_ltx(version), version=version, max_fps=0.0 if args.keep_fps else None, vr=getattr(args, "vr", None),
                          vr_lens=getattr(args, "vr_lens", "equirect"), full_frame=args.full_frame, codec=args.codec,
-                         bitrate_factor=QUALITY[getattr(args, "quality", "same")], bitrate=getattr(args, "bitrate", None),
+                         bitrate_factor=QUALITY[getattr(args, "quality", "same")],
+                         bitrate=part_bitrate / 1e6 if part_bitrate else getattr(args, "bitrate", None),
                          ltx_strength=1.0 if getattr(args, "ltx_strength", None) is None else args.ltx_strength,
                          custom_lora=getattr(args, "custom_lora", None), custom_detector=getattr(args, "custom_detector", None),
                          ltx_min_size=getattr(args, "ltx_min_size", LTX_MIN_SIZE_PCT) / 100)
@@ -750,8 +917,9 @@ def _run_remaster(remaster, src: Path, dst: Path, weights: Path, args, original:
                            restart=getattr(args, "restart", False))
     from kukkiri.mux import partial_path
 
-    subtitles = _subtitle_source(Path(original or src), Path(dst), section=bool(section))
-    print(f"watch it while it restores: open {partial_path(dst)} in VLC once it appears", file=sys.stderr)
+    subtitles = None if part_bitrate else _subtitle_source(Path(original or src), Path(dst), section=bool(section))
+    if not part_bitrate:
+        print(f"watch it while it restores: open {partial_path(dst)} in VLC once it appears", file=sys.stderr)
     _RAN[0] = True
     extra = {}
     if getattr(args, "live", None):
@@ -798,7 +966,8 @@ def _run_remaster(remaster, src: Path, dst: Path, weights: Path, args, original:
     note = face_note(getattr(r, "face_tracks", None), r.fps, section[0] if section else 0.0)
     if note:
         print(note, file=sys.stderr)
-    print(f"\ndone: {r.output} ({r.frames_touched} of {r.frames} frames restored, {r.total_s:.0f} s)", file=sys.stderr)
+    print(f"\n{'part done' if part_bitrate else 'done'}: {r.output} ({r.frames_touched} of {r.frames} frames restored, "
+          f"{r.total_s:.0f} s)", file=sys.stderr)
     if getattr(r, "patch", ""):
         print(f"patch: {r.patch} ({Path(r.patch).stat().st_size / 1e6:.1f} MB): with the same original video, "
               "`kukkiri apply <original> <patch>` rebuilds the restored one without a GPU", file=sys.stderr)
@@ -1144,6 +1313,13 @@ def main(argv: list[str] | None = None) -> None:
     r.add_argument("--start", help="restore only from this time (seconds, mm:ss or hh:mm:ss); an mp4 starts at the nearest "
                    "keyframe before it, usually a few seconds early")
     r.add_argument("--duration", help="restore only this long (seconds, mm:ss or hh:mm:ss)")
+    r.add_argument("--section", action="append", type=_section, metavar="START+DURATION", help="restore only this part, "
+                   "e.g. 12:30+0:40 (START alone: to the end). Give it more than once, with --into, to restore several "
+                   "parts")
+    r.add_argument("--into", metavar="PREV", help="put the restored parts (--section, or --start / --duration) into PREV, "
+                   "an earlier restore of the whole video, in place of its frames there. PREV is encoded again once, in "
+                   "its own format and bitrate (or --bitrate / --quality), and keeps its audio and subtitles. Writes "
+                   f"<PREV name>{INTO_TAG}.mp4 next to it, or -o (-o PREV replaces it)")
     r.add_argument("--skip-check", action="store_true", help="restore even if the input looks uncensored")
     r.add_argument("--max-1080p", action="store_true", help="serve sources above 1080p at 1080p (faster, smaller)")
     r.add_argument("--low-ram", action="store_true", help=argparse.SUPPRESS)
@@ -1197,7 +1373,7 @@ def main(argv: list[str] | None = None) -> None:
     m.add_argument("--ffmpeg", default=tool("ffmpeg"), help="ffmpeg binary")
     m.add_argument("--gpu", type=int, help="which GPU to use, numbered as in nvidia-smi (AMD: as PyTorch lists them; default: the first)")
     m.add_argument("-v", "--verbose", action="store_true")
-    m.set_defaults(model=None, start=None, duration=None, vr=None, full_frame=False)
+    m.set_defaults(model=None, start=None, duration=None, vr=None, full_frame=False, section=None, into=None)
     w = sub.add_parser("_parts")
     w.add_argument("job")
     w.add_argument("parts")

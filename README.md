@@ -98,7 +98,18 @@ kukkiri restore input.mp4 -o restored.mp4
 kukkiri restore input.mp4 --model kiyo-ltx-v1.2
 kukkiri restore movies/ extra.mkv -o restored/                       # several files and folders, one after another
 kukkiri restore input.mp4 -o section.mp4 --start 37:45 --duration 30   # only part (mp4: from the keyframe before)
+kukkiri restore input.mp4 --section 12:30+0:40 --section 25:10+0:20 --sensitivity high \
+    --into input.kukkiri-kiyo-v4.mp4                                    # redo parts of an earlier restore
 ```
+
+`--into PREV` restores only the given parts again, with the settings of this run, and puts them into `PREV`, an earlier
+restore of the whole video, in place of its frames there. The result is written as `<PREV name>.fixed.mp4` (or `-o`;
+`-o PREV` replaces it). `PREV` is encoded again once, however many parts there are, in its own format and about its
+bitrate, and keeps its audio and subtitles; its `comment` metadata gets a note of the parts and their settings. Parts
+less than 2 s apart are restored as one. A part starts at the keyframe before its start, like `--start`, and the cut at
+each edge is a hard cut. The parts are restored at `PREV`'s frame rate and size (`--keep-fps` and `--max-1080p` are
+added when that is what `PREV` needs). In the app: the ✂ button, then **Add a part** and **Replace these parts in an
+earlier result**.
 
 Without `-o` the result goes next to the input as `<name>.kukkiri-<model>.mp4`. Before restoring, kukkiri samples the
 file and skips it when there is nothing to restore (already uncensored or already processed). In a batch, a file that

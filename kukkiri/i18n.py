@@ -263,6 +263,43 @@ _STRINGS = {
     "the release does not list the installer's checksum": ("릴리스에 설치 프로그램의 체크섬이 없습니다", "发布版本未列出安装程序的校验和", "發布版本未列出安裝程式的校驗和"),
     "Checking": ("확인 중", "正在检查", "正在檢查"),
     "Cutting section": ("구간 자르는 중", "正在截取片段", "正在擷取片段"),
+    "Putting the parts in": ("구간 넣는 중", "正在放回片段", "正在放回片段"),
+    "{n} parts": ("{n}개 구간", "{n} 个片段", "{n} 個片段"),
+    "{parts}, into an earlier result": ("{parts}, 이전 결과에 넣기", "{parts}，放回之前的结果", "{parts}，放回之前的結果"),
+    "Add a part": ("구간 추가", "添加片段", "新增片段"),
+    "Remove this part": ("이 구간 제거", "移除此片段", "移除此片段"),
+    "Replace these parts in an earlier result": (
+        "이전 결과에서 이 구간들을 교체",
+        "替换之前结果中的这些片段",
+        "替換之前結果中的這些片段",
+    ),
+    "Restore only these parts again (for example with another sensitivity or model) and put them into an earlier restore "
+    "of the whole video, in place of its frames there. The earlier result is encoded again once and keeps its sound and "
+    "subtitles.": (
+        "이 구간들만 (예: 다른 감도나 모델로) 다시 복원해, 전체 동영상의 이전 복원 결과에서 해당 프레임을 교체합니다. 이전 결과는 "
+        "한 번만 다시 인코딩되며 소리와 자막은 그대로 유지됩니다.",
+        "只把这些片段重新修复一次（例如换一个灵敏度或模型），再放回整个视频之前的修复结果中，替换那里的画面。之前的结果只重新编码一次，"
+        "声音和字幕都会保留。",
+        "只把這些片段重新修復一次（例如換一個靈敏度或模型），再放回整部影片之前的修復結果中，替換那裡的畫面。之前的結果只重新編碼一次，"
+        "聲音和字幕都會保留。",
+    ),
+    "the earlier restore of this whole video": ("이 동영상 전체의 이전 복원 결과", "此视频整体之前的修复结果", "此影片整體之前的修復結果"),
+    "Give the parts to restore again.": ("다시 복원할 구간을 입력하세요.", "请填写要重新修复的片段。", "請填寫要重新修復的片段。"),
+    "Choose the earlier restore of this whole video to put the parts into.": (
+        "구간을 넣을, 이 동영상 전체의 이전 복원 결과를 선택하세요.",
+        "请选择要放回片段的、此视频整体之前的修复结果。",
+        "請選擇要放回片段的、此影片整體之前的修復結果。",
+    ),
+    "Choose the earlier restore, not the video itself.": (
+        "원본 동영상이 아니라 이전 복원 결과를 선택하세요.",
+        "请选择之前的修复结果，而不是原视频本身。",
+        "請選擇之前的修復結果，而不是原影片本身。",
+    ),
+    "Several parts work only with “Replace these parts in an earlier result”.": (
+        "여러 구간은 “이전 결과에서 이 구간들을 교체”와 함께만 사용할 수 있습니다.",
+        "多个片段只能配合“替换之前结果中的这些片段”使用。",
+        "多個片段只能配合「替換之前結果中的這些片段」使用。",
+    ),
     "Cancelled": ("취소됨", "已取消", "已取消"),
     "Stopped": ("중지됨", "已停止", "已停止"),
     "With kiyo-ltx on this GPU the video is written in steps, so Watch can take a while to turn on.": (

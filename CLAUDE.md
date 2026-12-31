@@ -103,6 +103,7 @@ parses its output.
 | `video_io_gpu.py` / `video_io_sw.py` | NVDEC/NVENC via PyNvVideoCodec, or CPU ffmpeg pipes (`FfmpegFrameStore`, `FfmpegVideoWriter`). **The Mac always uses `_sw`** |
 | `mux.py` | `LiveMuxer`: audio and subtitle mux, a growing MP4 for live watching, and the output `comment` metadata |
 | `patch.py`, `apply_app.py` | `--patch` files, and `kukkiri apply` to rebuild a restored video from the original plus the patch |
+| `splice.py` (fork) | `restore --section START+DURATION … --into PREV`: `cli._restore_into` merges parts < 2 s apart, cuts each with `CUT_MARGIN_S` (0.5 s) extra, restores them with `KUKKIRI_KEEP_MODELS=1` (models load once) at 3× PREV's bitrate, then `splice()` reads PREV and the parts as raw yuv420p, swaps frames `[begins, end)`, encodes once (PREV's codec and bitrate) and muxes PREV's audio and subtitles through `LiveMuxer`. Hard cuts at the edges. `cli._match_prev` adds `--keep-fps` / `--max-1080p` when PREV needs them |
 | `add_mosaic.py`, `vr.py`, `full_frame.py`, `split.py` | add-mosaic. VR180 sbs (NVIDIA only). Full-frame LTX. Multi-GPU split (NVIDIA only) |
 | `weights.py`, `custom.py` | Model registry: the `RELEASES` dict (version → files, sizes, sha256), `MODELS`, detectors, HF download. `custom.py` handles user models (detector and/or LoRA folder) |
 | `device.py`, `limits.py`, `health.py`, `estimate.py` | Device choice (`KUKKIRI_DEVICE` = cuda/mps/cpu), memory and GPU-time limits, the log file and `check` diagnostics, time estimates |
@@ -243,6 +244,19 @@ parses its output.
   - The stall watchdog (`KUKKIRI_STALL_S`, 900 s) may kill slow LTX clips. On the M2 Max a window takes about 84 s
     now (it was up to about 300 s with the bf16 VAE). Slower chips may still go past 900 s: use
     `KUKKIRI_STALL_S=3600` there.
+
+### Parts into an earlier restore (`--into`, fork)
+
+- `video_io.cut_section` does not end cleanly: the stream copy's `-t` cuts on dts, so with B-frames the last frames are
+  out of order or missing (…94, 95, 96, 99), and the exact re-encode's `-t` drops the last frame. So each part is cut
+  `CUT_MARGIN_S` longer and `splice` keeps only the frames before the requested end.
+- `splice.frame_index` maps a time to PREV's frame through the original's packet times (`video_io._packet_times`, from
+  the video stream's `start_time`), so both cut paths line up exactly, also with LTX's 60 → 30 fps striding. A part
+  whose keyframe is an odd source frame there is half an output frame off; that is inherent to striding.
+- Hard cuts: when both sides are restored, the generated detail (texture, highlights) visibly changes at the seam frame.
+  A crossfade would need frames from both sides; the end margin already gives some.
+- Whole re-encode speed on the M5 Max: 1080p H.264 about 430 fps, 4K HEVC about 117 fps. `-hwaccel videotoolbox` for
+  reading is no faster, so it is not used.
 
 ## Conventions
 

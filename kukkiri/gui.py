@@ -5,13 +5,13 @@ import os
 import re
 import sys
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QLocale, QProcess, QProcessEnvironment, QSettings, Qt, QTimer, QUrl
 from PySide6.QtGui import QAction, QActionGroup, QColor, QDesktopServices, QIcon, QPainter, QPalette, QPen, QPixmap
 from kukkiri import custom
-from kukkiri.cli import APP_DEFAULT_MODEL, LTX_MIN_SIZE_PCT, MAC_LTX_MIN_GB, VIDEO_EXTS, _ram_gb, _seconds, collect_videos, default_model
+from kukkiri.cli import APP_DEFAULT_MODEL, INTO_TAG, LTX_MIN_SIZE_PCT, MAC_LTX_MIN_GB, VIDEO_EXTS, _ram_gb, _seconds, collect_videos, default_model
 from kukkiri.constants import DISCORD_INVITES, HF_REPO, PUBLIC_REPO
 from kukkiri.i18n import LANGUAGES, set_language, system_language, tr
 from kukkiri.mux import partial_path
@@ -213,6 +213,8 @@ class Job:
     status: str = "Waiting"
     status_args: dict | None = None
     output: Path | None = None
+    extra: list[tuple[str, str]] = field(default_factory=list)
+    into: str = ""
 
 
 QUEUE_KEPT = 200
@@ -223,46 +225,174 @@ def _clock(seconds: float) -> str:
     return f"{s // 3600}:{s // 60 % 60:02d}:{s % 60:02d}" if s >= 3600 else f"{s // 60}:{s % 60:02d}"
 
 
+def _sections(job: Job) -> list[tuple[str, str]]:
+    return [(a, b) for a, b in [(job.start, job.duration), *job.extra] if a or b]
+
+
 def _section_text(job: Job) -> str:
-    if job.duration:
+    parts = _sections(job)
+    if len(parts) > 1:
+        text = tr("{n} parts", n=len(parts))
+    elif job.duration:
         start = _seconds(job.start or "0")
-        return f"{_clock(start)} - {_clock(start + _seconds(job.duration))}"
-    return tr("from {start}", start=job.start) if job.start else tr("whole video")
+        text = f"{_clock(start)} - {_clock(start + _seconds(job.duration))}"
+    else:
+        text = tr("from {start}", start=job.start) if job.start else tr("whole video")
+    return tr("{parts}, into an earlier result", parts=text) if job.into and parts else text
+
+
+def _section_arg(start: str, duration: str) -> str:
+    return f"{start or '0'}+{duration}" if duration else start or "0"
+
+
+def _earlier_result(job: Job, outdir: str = "") -> str:
+    if job.into:
+        return job.into
+    from glob import escape
+
+    from kukkiri.video_io import probe
+
+    try:
+        length = probe(job.src)["video_duration"]
+    except Exception:
+        return ""
+    found = {p for d in {Path(outdir) if outdir else job.src.parent, job.src.parent} if d.is_dir()
+             for p in d.glob(f"{escape(job.src.stem)}.kukkiri-*") if p.suffix.lower() in VIDEO_EXTS}
+    if job.output and job.output.is_file():
+        found.add(job.output)
+    for p in sorted(found, key=lambda p: p.stat().st_mtime, reverse=True)[:10]:
+        try:
+            if abs(probe(p)["video_duration"] - length) <= 1:
+                return str(p)
+        except Exception:
+            pass
+    return ""
 
 
 class SectionDialog(QDialog):
 
-    def __init__(self, parent, job: Job) -> None:
+    def __init__(self, parent, job: Job, outdir: str = "") -> None:
         super().__init__(parent)
+        self.job = job
         self.setWindowTitle(tr("Restore only part of this video"))
-        self.setMinimumWidth(380)
-        self.start = QLineEdit(job.start)
-        self.start.setPlaceholderText(tr("from the beginning (e.g. 37:45)"))
-        self.duration = QLineEdit(job.duration)
-        self.duration.setPlaceholderText(tr("to the end (e.g. 0:30 for 30 seconds)"))
-        form = QFormLayout()
-        form.addRow(tr("Start"), self.start)
-        form.addRow(tr("Duration"), self.duration)
+        self.setMinimumWidth(560)
+        self.grid = QGridLayout()
+        self.grid.addWidget(QLabel(tr("Start")), 0, 0)
+        self.grid.addWidget(QLabel(tr("Duration")), 0, 1)
+        self.rows: list[tuple[QLineEdit, QLineEdit, QToolButton]] = []
+        for start, duration in _sections(job) or [("", "")]:
+            self._add_row(start, duration)
+        add = QPushButton(tr("Add a part"))
+        add.clicked.connect(lambda: self._add_row("", ""))
+        self.into = QCheckBox(tr("Replace these parts in an earlier result"))
+        self.into.setToolTip(tr("Restore only these parts again (for example with another sensitivity or model) and put them "
+                                "into an earlier restore of the whole video, in place of its frames there. The earlier "
+                                "result is encoded again once and keeps its sound and subtitles."))
+        self.into_path = QLineEdit(_earlier_result(job, outdir))
+        self.into_path.setPlaceholderText(tr("the earlier restore of this whole video"))
+        browse = QPushButton(tr("Browse"))
+        browse.clicked.connect(self._browse)
+        pick = QHBoxLayout()
+        pick.addWidget(self.into_path, 1)
+        pick.addWidget(browse)
+        self.into.toggled.connect(lambda on: (self.into_path.setEnabled(on), browse.setEnabled(on)))
+        self.into.setChecked(bool(job.into))
+        self.into.toggled.emit(self.into.isChecked())
         self.error = QLabel("")
+        self.error.setWordWrap(True)
         buttons = QDialogButtonBox()
         buttons.addButton(tr("OK"), QDialogButtonBox.ButtonRole.AcceptRole)
         buttons.addButton(tr("Cancel"), QDialogButtonBox.ButtonRole.RejectRole)
         whole = buttons.addButton(tr("Whole video"), QDialogButtonBox.ButtonRole.ResetRole)
-        whole.clicked.connect(lambda: (self.start.clear(), self.duration.clear(), self.accept()))
+        whole.clicked.connect(self._whole)
         buttons.accepted.connect(self._ok)
         buttons.rejected.connect(self.reject)
         lay = QVBoxLayout(self)
-        lay.addLayout(form)
+        lay.addLayout(self.grid)
+        lay.addWidget(add, 0, Qt.AlignmentFlag.AlignLeft)
+        lay.addWidget(self.into)
+        lay.addLayout(pick)
         lay.addWidget(self.error)
         lay.addWidget(buttons)
 
+    @property
+    def start(self) -> QLineEdit:
+        return self.rows[0][0]
+
+    @property
+    def duration(self) -> QLineEdit:
+        return self.rows[0][1]
+
+    def _add_row(self, start: str, duration: str) -> None:
+        a, b = QLineEdit(start), QLineEdit(duration)
+        a.setPlaceholderText(tr("from the beginning (e.g. 37:45)"))
+        b.setPlaceholderText(tr("to the end (e.g. 0:30 for 30 seconds)"))
+        drop = QToolButton()
+        drop.setText("✕")
+        drop.setToolTip(tr("Remove this part"))
+        row = (a, b, drop)
+        drop.clicked.connect(lambda _=False, r=row: self._drop_row(r))
+        self.rows.append(row)
+        n = self.grid.rowCount()
+        for c, w in enumerate(row):
+            self.grid.addWidget(w, n, c)
+        self._show_drops()
+
+    def _drop_row(self, row) -> None:
+        if len(self.rows) > 1:
+            self.rows.remove(row)
+            for w in row:
+                self.grid.removeWidget(w)
+                w.deleteLater()
+            self._show_drops()
+
+    def _show_drops(self) -> None:
+        for _, _, drop in self.rows:
+            drop.setVisible(len(self.rows) > 1)
+
+    def _browse(self) -> None:
+        start = self.into_path.text().strip() or str(self.job.src.parent)
+        exts = " ".join(f"*{e}" for e in sorted(VIDEO_EXTS))
+        path, _ = QFileDialog.getOpenFileName(self, tr("the earlier restore of this whole video"), start,
+                                              f"{tr('Videos')} ({exts})")
+        if path:
+            self.into_path.setText(path)
+
+    def _whole(self) -> None:
+        while len(self.rows) > 1:
+            self._drop_row(self.rows[-1])
+        self.start.clear()
+        self.duration.clear()
+        self.into.setChecked(False)
+        self.accept()
+
+    def parts(self) -> list[tuple[str, str]]:
+        return [(a.text().strip(), b.text().strip()) for a, b, _ in self.rows if a.text().strip() or b.text().strip()]
+
+    def into_file(self) -> str:
+        return self.into_path.text().strip() if self.into.isChecked() and self.parts() else ""
+
     def _ok(self) -> None:
         try:
-            for t in (self.start.text().strip(), self.duration.text().strip()):
+            for t in (t for row in self.parts() for t in row):
                 if t:
                     _seconds(t)
         except ValueError:
             self.error.setText(tr("Times are seconds, mm:ss or hh:mm:ss."))
+            return
+        if self.into.isChecked():
+            path = Path(self.into_path.text().strip())
+            if not self.parts():
+                self.error.setText(tr("Give the parts to restore again."))
+                return
+            if not self.into_path.text().strip() or not path.is_file():
+                self.error.setText(tr("Choose the earlier restore of this whole video to put the parts into."))
+                return
+            if path.resolve() == self.job.src.resolve():
+                self.error.setText(tr("Choose the earlier restore, not the video itself."))
+                return
+        elif len(self.parts()) > 1:
+            self.error.setText(tr("Several parts work only with “Replace these parts in an earlier result”."))
             return
         self.accept()
 
@@ -1796,7 +1926,8 @@ class MainWindow(QMainWindow):
             if id(j) in drop or j.status.startswith("Skipped"):
                 continue
             status = j.status if j.status in ("Waiting", "Done", "Stopped") or j.status.startswith("Failed") else "Stopped"
-            rows.append({"src": str(j.src), "start": j.start, "duration": j.duration, "status": status,
+            rows.append({"src": str(j.src), "start": j.start, "duration": j.duration, "extra": j.extra, "into": j.into,
+                         "status": status,
                          "args": j.status_args, "output": str(j.output) if j.output else "",
                          "eta": self.table.item(row, _ETA).text() if status == "Done" else ""})
         self.settings.setValue("queue", json.dumps(rows))
@@ -1825,8 +1956,9 @@ class MainWindow(QMainWindow):
             if len(self.jobs) == n:
                 continue
             self.jobs[n].output = Path(out) if out else None
-            if item.get("start") or item.get("duration"):
-                self.set_section(n, item.get("start", ""), item.get("duration", ""))
+            if item.get("start") or item.get("duration") or item.get("extra"):
+                self.set_section(n, item.get("start", ""), item.get("duration", ""),
+                                 [tuple(x) for x in item.get("extra") or []], item.get("into") or "")
             if status != "Waiting":
                 self._set(n, status, 100 if status == "Done" else None, item.get("eta") or None, **(item.get("args") or {}))
 
@@ -1839,18 +1971,22 @@ class MainWindow(QMainWindow):
                     self.current -= 1
         self._save_queue()
 
-    def set_section(self, row: int, start: str, duration: str) -> None:
+    def set_section(self, row: int, start: str, duration: str, extra: list[tuple[str, str]] = (), into: str = "") -> None:
         job = self.jobs[row]
         job.start, job.duration = start.strip(), duration.strip()
+        job.extra = [(a.strip(), b.strip()) for a, b in extra]
+        job.into = into if _sections(job) else ""
         self.table.item(row, _SECTION).setText(_section_text(job))
+        self.table.item(row, _SECTION).setToolTip(job.into)
         self._save_queue()
 
     def _edit_section(self, job: Job) -> None:
         if job.status != "Waiting":
             return
-        d = SectionDialog(self, job)
+        d = SectionDialog(self, job, self.outdir.text())
         if d.exec() == QDialog.DialogCode.Accepted and job in self.jobs:
-            self.set_section(self.jobs.index(job), d.start.text(), d.duration.text())
+            (start, duration), *extra = d.parts() or [("", "")]
+            self.set_section(self.jobs.index(job), start, duration, extra, d.into_file())
 
     def _last_folder(self) -> str:
         last = self.settings.value("last_folder", "") or ""
@@ -2003,14 +2139,21 @@ class MainWindow(QMainWindow):
         job = self.jobs[self.current]
         outdir = Path(self.outdir.text()) if self.outdir.text() else job.src.parent
         model = self._model()
-        job.output = outdir / _output_name(job, model)
-        n = 2
-        while job.output.exists():
-            job.output = outdir / _output_name(job, model).replace(".mp4", f" ({n}).mp4")
-            n += 1
+        if job.into:
+            prev = Path(job.into)
+            outdir = Path(self.outdir.text()) if self.outdir.text() else prev.parent
+            job.output, n = outdir / f"{prev.stem}{INTO_TAG}{prev.suffix}", 2
+            while job.output.exists():
+                job.output, n = outdir / f"{prev.stem}{INTO_TAG} ({n}){prev.suffix}", n + 1
+        else:
+            job.output = outdir / _output_name(job, model)
+            n = 2
+            while job.output.exists():
+                job.output = outdir / _output_name(job, model).replace(".mp4", f" ({n}).mp4")
+                n += 1
         args = ["-m", "kukkiri", "restore", str(job.src), "-o", str(job.output), "--weights", str(self._weights_dir()),
                 "--model", self._custom() or model]
-        if self.previews.isChecked():
+        if self.previews.isChecked() and not job.into:
             args.append("--previews")
         args += self._detection_args()
         if self.max_1080p.isChecked():
@@ -2025,7 +2168,7 @@ class MainWindow(QMainWindow):
             args += ["--ltx-min-size", f"{self.ltx_min_size.value():g}"]
         if self.vr.currentData() and not MAC:
             args += ["--vr", "sbs"] + (["--vr-lens", "fisheye"] if self.vr.currentData() == "sbs-fisheye" else [])
-        args += self._gpu_args()
+        args += [] if job.into and "--gpus" in self._gpu_args() else self._gpu_args()
         if self.codec.currentData() != "h264":
             args += ["--codec", self.codec.currentData()]
         if self.quality.currentData() != "same":
@@ -2033,12 +2176,15 @@ class MainWindow(QMainWindow):
         for flag, box in (("--gpu-memory", self.gpu_memory), ("--ram", self.ram_limit), ("--gpu-time", self.gpu_time)):
             if box.currentData() and not (MAC and flag != "--ram"):
                 args += [flag, box.currentData()]
-        if job.start:
-            args += ["--start", job.start]
-        if job.duration:
-            args += ["--duration", job.duration]
+        if job.into:
+            args += [a for part in _sections(job) for a in ("--section", _section_arg(*part))] + ["--into", job.into]
+        else:
+            if job.start:
+                args += ["--start", job.start]
+            if job.duration:
+                args += ["--duration", job.duration]
         if self.patch.isChecked():
-            if not _patch_fits(args):
+            if not _patch_fits(args) or job.into:
                 self.log.appendPlainText(tr("No patch file for this video: it does not work with a section, VR, Limit to 1080p or all GPUs yet."))
             else:
                 args.append("--patch")
@@ -2088,7 +2234,7 @@ class MainWindow(QMainWindow):
                     self._log_held = line
                 label = {"remaster": "Restoring", "remux": "Finishing", "preparing": "Preparing",
                          "download": "Downloading weights", "detect": "Finding mosaics",
-                         "ltx": "Restoring with LTX", "cut": "Cutting section"}.get(stage, stage)
+                         "ltx": "Restoring with LTX", "cut": "Cutting section", "splice": "Putting the parts in"}.get(stage, stage)
                 self._set(self.current, label, pct, tr("{n} min", n=f"{float(eta):.1f}") if eta else "",
                           f"{fps} fps" if fps else "")
                 continue
