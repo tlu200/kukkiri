@@ -35,6 +35,7 @@ class RemasterConfig:
     max_pixels: int | None = None
     threshold_scale: float = 1.0
     sensitivity: str | None = None
+    threshold: float | None = None
     gap: int = 6
     min_length: int = 2
     qp: int = 14
@@ -333,8 +334,10 @@ def made_with(cfg: RemasterConfig, weights_dir: Path | None = None) -> dict:
     if det and weights_dir is not None and own_restore_detector(weights_dir, cfg.version) is not None:
         det = "own"
     meta = {"kukkiri": __version__, "model": f"kiyo-{cfg.version}" if cfg.version else None,
-            "detector": det, "sensitivity": cfg.sensitivity,
+            "detector": det, "sensitivity": None if cfg.threshold is not None else cfg.sensitivity,
             "ltx_strength": cfg.ltx_strength if cfg.ltx else None, "ltx_min_size": cfg.ltx_min_size if cfg.ltx else None}
+    if cfg.threshold is not None:
+        meta["threshold"] = cfg.threshold
     if cfg.custom_detector and not cfg.vr:
         meta.update(detector="own", detector_file=Path(cfg.custom_detector).name, detector_hash=detector_digest(cfg.custom_detector)[:8])
     if cfg.custom_lora:
@@ -1017,6 +1020,8 @@ def _restore_once(
     fps, stride = stream_rate(info, cfg, src.name, src)
     n_frames = int(info.get("nb_frames") or 0)
     height = int(info.get("height") or 0)
+    if threshold is None:
+        threshold = cfg.threshold
     if threshold is None and cfg.vr:
         from kukkiri.vr import THRESHOLD
 

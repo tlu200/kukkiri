@@ -646,3 +646,14 @@ def test_a_lower_patch_quality_number_makes_a_bigger_patch(tmp_path, monkeypatch
         monkeypatch.setenv(patch.QUALITY_ENV, crf)
         sizes.append(_write(tmp_path / f"{crf}.patch.mkv", src, 50).stat().st_size)
     assert sizes[1] > sizes[0]
+
+
+def test_a_manual_threshold_is_named_in_place_of_the_sensitivity():
+    from kukkiri.mux import output_comment
+    from kukkiri.remaster import RemasterConfig, made_with
+
+    meta = made_with(RemasterConfig(version="v4", sensitivity="high", threshold=0.22))
+    assert meta["threshold"] == 0.22 and meta["sensitivity"] is None
+    assert cli._made_with(meta) == "made with kiyo-v4, detector v1, threshold 0.22"
+    assert output_comment(made_with(RemasterConfig(version="v4", sensitivity="high"))).endswith("detector v1, sensitivity high")
+    assert "threshold" not in made_with(RemasterConfig(version="v4", sensitivity="normal"))

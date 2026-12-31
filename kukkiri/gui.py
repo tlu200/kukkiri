@@ -110,7 +110,7 @@ def _power(action: str) -> None:
         raise OSError(f"{' '.join(cmd)} exited with {r.returncode}: {(r.stderr or r.stdout).strip()[-300:]}")
 
 
-PROFILE_KEYS = ("model", "sensitivity", "vr", "ltx_strength", "ltx_min_size", "codec", "quality", "max_1080p",
+PROFILE_KEYS = ("model", "sensitivity", "threshold", "vr", "ltx_strength", "ltx_min_size", "codec", "quality", "max_1080p",
                 "skip_check", "keep_fps", "patch")
 PATCH_REFUSES = {"--start", "--duration", "--vr", "--gpus", "--max-1080p"}
 
@@ -589,6 +589,9 @@ def _installer_size() -> str:
 LTX_MIN_SIZE_HELP = ("Areas smaller than this share of the picture height are restored by kiyo, larger ones by "
                      "kiyo-ltx. Lower it if small areas look smeared or change shape from frame to frame; restoring "
                      "gets slower. 9% suits most videos.")
+THRESHOLD_HELP = ("The detector's score threshold. Auto picks it from the sensitivity: 0.35 for videos of 720p and "
+                  "above (0.28 on High), 0.20 below 720p (0.16 on High). A lower value finds more mosaics but also "
+                  "more false detections. When set, the sensitivity is ignored.")
 LTX_STRENGTH_HELP = ("1.0 suits most videos. If restored areas show shapes or details that do not belong "
                      "there, set it to 0.7. Any value other than 1.0 downloads a 1.3 GB file once.")
 
@@ -702,6 +705,19 @@ class MainWindow(QMainWindow):
         self.sensitivity.setCurrentIndex(max(0, self.sensitivity.findData(self.settings.value("sensitivity", "normal"))))
         self.sensitivity.currentIndexChanged.connect(
             lambda: self.settings.setValue("sensitivity", self.sensitivity.currentData()))
+        self.threshold = QDoubleSpinBox()
+        self.threshold.setRange(0.0, 1.0)
+        self.threshold.setSingleStep(0.01)
+        self.threshold.setDecimals(2)
+        self._t(self.threshold.setSpecialValueText, "Auto")
+        try:
+            self.threshold.setValue(float(self.settings.value("threshold", "0")))
+        except (TypeError, ValueError):
+            self.threshold.setValue(0.0)
+        self.threshold.valueChanged.connect(lambda v: self.settings.setValue("threshold", f"{v:g}"))
+        self.threshold.valueChanged.connect(lambda v: self.sensitivity.setEnabled(v <= 0))
+        self.sensitivity.setEnabled(self.threshold.value() <= 0)
+        self._t(self.threshold.setToolTip, THRESHOLD_HELP)
         self.vr = QComboBox()
         for key, value in (("No (flat video)", ""), ("Side-by-side 180°", "sbs"),
                            ("Side-by-side 180°, fisheye mosaic (blocks bend into fans near the bottom)", "sbs-fisheye")):
@@ -783,7 +799,10 @@ class MainWindow(QMainWindow):
         size_info = QLabel()
         size_info.setPixmap(self.style().standardIcon(QStyle.StandardPixmap.SP_MessageBoxInformation).pixmap(14, 14))
         self._t(size_info.setToolTip, LTX_MIN_SIZE_HELP)
-        infos = {id(self.ltx_strength): strength_info, id(self.ltx_min_size): size_info}
+        threshold_info = QLabel()
+        threshold_info.setPixmap(self.style().standardIcon(QStyle.StandardPixmap.SP_MessageBoxInformation).pixmap(14, 14))
+        self._t(threshold_info.setToolTip, THRESHOLD_HELP)
+        infos = {id(self.ltx_strength): strength_info, id(self.ltx_min_size): size_info, id(self.threshold): threshold_info}
         self.resource_heading = QLabel()
         self.resource_heading.setStyleSheet("font-weight: bold; margin-top: 6px")
         self._t(self.resource_heading.setText, "Resource use")
@@ -828,7 +847,7 @@ class MainWindow(QMainWindow):
         form = QFormLayout()
         for key, field in (("Settings profile", profile_row), ("Model", model_row), ("Weights folder", self._weights_row()),
                            ("Output folder", self._with_browse(self.outdir, "outdir")),
-                           ("Detection sensitivity", self.sensitivity), *([] if MAC else [("VR video", self.vr)]),
+                           ("Detection sensitivity", self.sensitivity), ("Detection threshold", self.threshold), *([] if MAC else [("VR video", self.vr)]),
                            *([] if MAC_NO_LTX else [("kiyo-ltx strength", self.ltx_strength), ("kiyo-ltx minimum area size", self.ltx_min_size)]),
                            ("Video format", self.codec), ("Output quality", self.quality), *([("GPU", self.gpu)] if len(self.gpus) > 1 else []),
                            ("", self.max_1080p),
@@ -1646,6 +1665,11 @@ class MainWindow(QMainWindow):
             tell(tr("Could not do it: {error}", error=e))
 
 
+    def _detection_args(self) -> list[str]:
+        if self.threshold.value() > 0:
+            return ["--threshold", f"{self.threshold.value():.2f}"]
+        return ["--sensitivity", self.sensitivity.currentData()] if self.sensitivity.currentData() != "normal" else []
+
     def _profile_widgets(self) -> dict:
         def combo(box):
             return box.currentData, lambda v: box.setCurrentIndex(box.findData(v)) if box.findData(v) >= 0 else None
@@ -1656,7 +1680,7 @@ class MainWindow(QMainWindow):
         def check(box):
             return box.isChecked, lambda v: box.setChecked(bool(v))
 
-        return {"model": combo(self.model), "sensitivity": combo(self.sensitivity), "vr": combo(self.vr),
+        return {"model": combo(self.model), "sensitivity": combo(self.sensitivity), "threshold": spin(self.threshold), "vr": combo(self.vr),
                 "ltx_strength": spin(self.ltx_strength), "ltx_min_size": spin(self.ltx_min_size),
                 "codec": combo(self.codec), "quality": combo(self.quality), "max_1080p": check(self.max_1080p),
                 "skip_check": check(self.skip_check), "keep_fps": check(self.keep_fps),
@@ -1988,8 +2012,7 @@ class MainWindow(QMainWindow):
                 "--model", self._custom() or model]
         if self.previews.isChecked():
             args.append("--previews")
-        if self.sensitivity.currentData() != "normal":
-            args += ["--sensitivity", self.sensitivity.currentData()]
+        args += self._detection_args()
         if self.max_1080p.isChecked():
             args.append("--max-1080p")
         if self.skip_check.isChecked():

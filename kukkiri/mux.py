@@ -40,7 +40,9 @@ def settings_text(meta: dict) -> str:
         parts[0] += f" {meta['detector_file']}" + (f" ({meta['detector_hash']})" if meta.get("detector_hash") else "")
     if meta.get("ltx_strength") is not None:
         parts.append(f"strength {meta['ltx_strength']:g}")
-    if meta.get("sensitivity"):
+    if meta.get("threshold") is not None:
+        parts.append(f"threshold {meta['threshold']:g}")
+    elif meta.get("sensitivity"):
         parts.append(f"sensitivity {meta['sensitivity']}")
     if meta.get("ltx_min_size") is not None:
         parts.append(f"min area {100 * meta['ltx_min_size']:g}%")

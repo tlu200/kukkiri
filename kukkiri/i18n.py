@@ -107,6 +107,13 @@ _STRINGS = {
         "GPU 顯示記憶體低於 32 GB 時，kiyo-ltx 會把約 12 GB 的模型鎖定在記憶體中。可用記憶體不足時，整台電腦會變慢，直到復原停滯。低記憶體模式只鎖定放得下的部分，其餘可被移動：更穩妥，但 LTX 會稍慢。如果在這台電腦上復原變慢或停止，請開啟。",
     ),
     "Detection sensitivity": ("감지 민감도", "检测灵敏度", "偵測靈敏度"),
+    "Detection threshold": ("감지 임계값", "检测阈值", "偵測閾值"),
+    "Auto": ("자동", "自动", "自動"),
+    "The detector's score threshold. Auto picks it from the sensitivity: 0.35 for videos of 720p and above (0.28 on High), 0.20 below 720p (0.16 on High). A lower value finds more mosaics but also more false detections. When set, the sensitivity is ignored.": (
+        "감지기의 점수 임계값입니다. 자동이면 감지 민감도에 따라 정해집니다: 720p 이상 영상은 0.35(높음은 0.28), 720p 미만은 0.20(높음은 0.16). 값이 낮을수록 모자이크를 더 많이 찾지만 오감지도 늘어납니다. 설정하면 감지 민감도는 무시됩니다.",
+        "检测器的分数阈值。自动时按检测灵敏度决定：720p 及以上的视频为 0.35（高为 0.28），720p 以下为 0.20（高为 0.16）。数值越低，找到的马赛克越多，但误检也越多。设置后将忽略检测灵敏度。",
+        "偵測器的分數閾值。自動時依偵測靈敏度決定：720p 以上的影片為 0.35（高為 0.28），720p 以下為 0.20（高為 0.16）。數值越低，找到的馬賽克越多，但誤判也越多。設定後將忽略偵測靈敏度。",
+    ),
     "kukkiri {version} is downloaded but not installed yet. Restart kukkiri to finish the update?": (
         "kukkiri {version}이(가) 다운로드되었지만 아직 설치되지 않았습니다. kukkiri를 다시 시작하여 업데이트를 완료할까요?",
         "kukkiri {version} 已下载但尚未安装。要重新启动 kukkiri 以完成更新吗？",

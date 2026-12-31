@@ -78,3 +78,27 @@ def test_a_patch_file_is_left_out_with_the_options_the_restore_refuses_it_with()
                                              max_1080p=True))
     assert all(flag in refused for flag in gui.PATCH_REFUSES)
     assert not gui._NOISE_RE.search("kukkiri.remaster: no patch file for this video: its format is converted before it is restored")
+
+
+def test_the_threshold_is_passed_saved_and_kept_in_profiles(window, monkeypatch):
+    window.sensitivity.setCurrentIndex(window.sensitivity.findData("high"))
+    assert window.threshold.value() == 0 and window.threshold.text() == "Auto"
+    assert window._detection_args() == ["--sensitivity", "high"]
+    window.threshold.setValue(0.22)
+    assert window._detection_args() == ["--threshold", "0.22"] and not window.sensitivity.isEnabled()
+    assert window.settings.value("threshold") == "0.22"
+    monkeypatch.setattr(gui.QInputDialog, "getText", lambda *a, **k: ("low thr", True))
+    window._save_profile()
+    window.threshold.setValue(0)
+    assert window.sensitivity.isEnabled() and window._detection_args() == ["--sensitivity", "high"]
+    window._apply_profile("low thr")
+    assert window.threshold.value() == pytest.approx(0.22)
+
+
+def test_a_saved_threshold_comes_back_after_a_restart(window):
+    window.threshold.setValue(0.3)
+    again = gui.MainWindow()
+    try:
+        assert again.threshold.value() == pytest.approx(0.3) and not again.sensitivity.isEnabled()
+    finally:
+        again.close()

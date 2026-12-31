@@ -156,7 +156,7 @@ def _identity(src: Path, cfg, threshold: float | None, weights_dir: Path, sectio
 
     st = Path(src).stat()
     meta = made_with(cfg, weights_dir)
-    config = {k: v for k, v in asdict(cfg).items() if v is not None or k not in ("custom_lora", "custom_detector")}
+    config = {k: v for k, v in asdict(cfg).items() if v is not None or k not in ("custom_lora", "custom_detector", "threshold")}
     ident = {"source": str(Path(src).resolve()), "size": st.st_size, "mtime": int(st.st_mtime), "config": config,
              "threshold": threshold, "weights": str(Path(weights_dir).resolve()), "section": section,
              "kukkiri": __version__, "detector": meta["detector"]}
