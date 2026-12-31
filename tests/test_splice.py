@@ -67,7 +67,7 @@ def test_parts_are_put_in_frame_exactly(tmp_path):
     assert parts[0][1] == pytest.approx(1.5) and parts[1][1] == pytest.approx(9.0)
     dst = tmp_path / "out.mp4"
     seen = []
-    n, replaced = splice.splice(prev, parts, dst, src, progress=lambda k, t: seen.append(k))
+    n, replaced = splice.splice(prev, parts, dst, src, progress=lambda k, t: seen.append(k), fade=0)
     out, before = _frames(dst), _frames(prev)
     assert n == len(before) == len(out) == 360 and seen[-1] == 360
     assert (_index(out) == np.arange(360) % 256).all()
@@ -95,7 +95,7 @@ def test_exact_cut_start_and_overwriting_prev(tmp_path):
     cut, begins = cut_section(src, tmp_path / "cut.mp4", 2.01, 1.0 + splice.CUT_MARGIN_S)
     assert begins == pytest.approx(2.01)
     part = _restored(cut, tmp_path / "part.mp4", "restored with kukkiri 0, kiyo-ltx-v1.2")
-    splice.splice(prev, [(part, begins, 3.01)], prev, src)
+    splice.splice(prev, [(part, begins, 3.01)], prev, src, fade=0)
     out = _frames(prev)
     assert len(out) == 180 and (_index(out) == np.arange(180)).all()
     assert np.flatnonzero(_marked(out)).tolist() == list(range(61, 91))
@@ -107,10 +107,52 @@ def test_stride_two_parts_line_up_with_a_30_fps_restore(tmp_path):
     prev = _prev(src, tmp_path / "prev.mp4", "fps=30")
     part = _cut_and_restore(src, tmp_path, 3.2, 1.0, "a", "fps=30")
     assert part[1] == pytest.approx(3.0)
-    splice.splice(prev, [part], tmp_path / "out.mp4", src)
+    splice.splice(prev, [part], tmp_path / "out.mp4", src, fade=0)
     out = _frames(tmp_path / "out.mp4")
     assert len(out) == 180 and (_index(out) == (2 * np.arange(180)) % 256).all()
     assert np.flatnonzero(_marked(out)).tolist() == list(range(90, 126))
+
+
+def _u(frames: np.ndarray) -> np.ndarray:
+    return frames[:, H * W : H * W + H * W // 4].astype(np.float64).mean(axis=1)
+
+
+def test_seams_are_crossfaded_outside_the_asked_range(tmp_path):
+    src = _film(tmp_path / "in.mp4", 6, 30, 45)
+    prev = _prev(src, tmp_path / "prev.mp4")
+    cut, begins = cut_section(src, tmp_path / "cut.mp4", 1.75, 1.25 + splice.cut_margin(0.25))
+    assert begins == pytest.approx(1.5)
+    part = _restored(cut, tmp_path / "part.mp4", "restored with kukkiri 0, kiyo-ltx-v1.2")
+    dst = tmp_path / "out.mp4"
+    n, replaced = splice.splice(prev, [(part, begins, 3.0, 2.0)], dst, src, fade=0.25, bitrate=200_000_000)
+    out = _frames(dst)
+    assert n == len(out) == 180 and replaced == 30 and (_index(out) == np.arange(180)).all()
+    r = splice.ramp(8)
+    w = np.zeros(180)
+    w[52:60], w[60:90], w[90:98] = r, 1.0, [1 - x for x in r]
+    assert np.abs(_u(out) - (128 + 72 * w)).max() < 2
+    assert "0:02.0-0:03.0 restored again" in splice.stream(dst)["comment"]
+
+
+def test_a_part_starting_on_its_keyframe_fades_only_at_its_end(tmp_path):
+    src = _film(tmp_path / "in.mp4", 6, 30, 45)
+    prev = _prev(src, tmp_path / "prev.mp4")
+    part = _cut_and_restore(src, tmp_path, 3.0, 1.0, "a")
+    splice.splice(prev, [part], tmp_path / "out.mp4", src, fade=0.2, bitrate=200_000_000)
+    w = np.zeros(180)
+    w[90:120], w[120:126] = 1.0, [1 - x for x in splice.ramp(6)]
+    assert np.abs(_u(_frames(tmp_path / "out.mp4")) - (128 + 72 * w)).max() < 2
+
+
+def test_fade_length_from_the_environment(monkeypatch):
+    monkeypatch.setenv("KUKKIRI_SPLICE_FADE", "0.4")
+    assert splice.fade_s() == 0.4 and splice.cut_margin() == pytest.approx(0.8)
+    monkeypatch.setenv("KUKKIRI_SPLICE_FADE", "0")
+    assert splice.fade_s() == 0 and splice.cut_margin() == splice.CUT_MARGIN_S
+    monkeypatch.setenv("KUKKIRI_SPLICE_FADE", "x")
+    assert splice.fade_s() == splice.FADE_S
+    r = splice.ramp(6)
+    assert r == sorted(r) and 0 < r[0] < 0.1 and 0.9 < r[-1] < 1 and r[2] + r[3] == pytest.approx(1)
 
 
 def test_a_part_at_another_frame_rate_is_refused(tmp_path):

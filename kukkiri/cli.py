@@ -642,14 +642,15 @@ def _restore_into(src: Path, dst: Path, args) -> int:
     _match_prev(src, prev, args)
     info = probe(src)
     length = info["video_duration"] or info["duration"]
-    asked = []
+    asked, fade = [], splice.fade_s()
     for start, duration in args.section:
         a = splice.seconds(start)
         if a >= length:
             raise Explained(f"--section {start}: {src.name} is only {splice.clock(length)} long")
         b = min(a + splice.seconds(duration), length) if duration else length
-        key = _keyframe_before(src, a) if a > 0 else 0.0
-        asked.append((min(a, key if key is not None else a), a, b))
+        pre = max(0.0, a - fade)
+        key = _keyframe_before(src, pre) if pre > 0 else 0.0
+        asked.append((min(pre, key if key is not None else pre), a, b))
     groups = splice.merge([(k, b) for k, _, b in asked])
     starts = [min(a for k, a, _ in asked if k == g) for g, _ in groups]
     spans = ", ".join(f"{splice.clock(a)}-{splice.clock(b)}" for (_, b), a in zip(groups, starts))
@@ -672,14 +673,16 @@ def _restore_into(src: Path, dst: Path, args) -> int:
                     eta = f", {left:.1f} min left" if left >= 0.1 else ""
                     print(f"\rcut: {done * 100:5.1f}%{eta}   ", end="", file=sys.stderr, flush=True)
 
-                cut, begins = cut_section(src, Path(tmp) / f"cut{i}.mp4", a, None if whole else b - a + splice.CUT_MARGIN_S,
-                                          ffmpeg=args.ffmpeg, progress=progress)
+                pre = max(0.0, a - fade)
+                cut, begins = cut_section(src, Path(tmp) / f"cut{i}.mp4", pre,
+                                          None if whole else b - pre + splice.cut_margin(fade), ffmpeg=args.ffmpeg,
+                                          progress=progress)
                 print(file=sys.stderr)
                 out = Path(tmp) / f"part{i}.mp4"
                 _run_remaster(remaster, cut, out, weights, args, original=src, section=(begins, round(b - begins, 3)),
                               part_bitrate=part_rate)
                 cut.unlink(missing_ok=True)
-                parts.append((out, begins, None if whole else b))
+                parts.append((out, begins, None if whole else b, a))
             _MODEL_CACHE.clear()
             _free_previous_models()
             rate = (int(args.bitrate * 1e6) if getattr(args, "bitrate", None)
@@ -693,7 +696,7 @@ def _restore_into(src: Path, dst: Path, args) -> int:
                 print(f"\rsplice: {100 * k / n:5.1f}%{eta}   ", end="", file=sys.stderr, flush=True)
 
             n, replaced = splice.splice(prev, parts, dst, src, ffmpeg=args.ffmpeg, bitrate=rate,
-                                        subtitles=_subtitle_source(prev, dst), progress=spliced)
+                                        subtitles=_subtitle_source(prev, dst), progress=spliced, fade=fade)
     finally:
         _MODEL_CACHE.clear()
         if keep is None:

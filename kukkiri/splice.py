@@ -14,6 +14,7 @@ from kukkiri.tools import tool
 
 MERGE_GAP_S = 2.0
 CUT_MARGIN_S = 0.5
+FADE_S = 0.25
 PART_BITRATE_SCALE = 3
 PART_MIN_BITRATE = 20_000_000
 QP = 16
@@ -52,6 +53,21 @@ def merge(ranges: list[tuple[float, float]], gap: float = MERGE_GAP_S) -> list[t
         else:
             out.append((a, b))
     return out
+
+
+def fade_s() -> float:
+    try:
+        return max(0.0, float(os.environ.get("KUKKIRI_SPLICE_FADE", FADE_S)))
+    except ValueError:
+        return FADE_S
+
+
+def cut_margin(fade: float | None = None) -> float:
+    return max(CUT_MARGIN_S, 2 * (fade_s() if fade is None else fade))
+
+
+def ramp(n: int) -> list[float]:
+    return [0.5 - 0.5 * math.cos(math.pi * (j + 0.5) / n) for j in range(n)]
 
 
 def clock(t: float) -> str:
@@ -120,7 +136,7 @@ def _rate_hint(part: float, prev: float) -> str:
     return "it was restored at 30 fps by kiyo-ltx: restore the parts with a kiyo-ltx model, without --keep-fps"
 
 
-def plan(prev: Path, sections: list[tuple[Path, float, float | None]], original: Path) -> tuple[dict, list[tuple[int, int, Path]]]:
+def plan(prev: Path, sections: list[tuple], original: Path, fade: float = 0.0) -> tuple[dict, list[tuple[int, int, int, int, int, Path]]]:
     prev, original = Path(prev), Path(original)
     info = stream(prev)
     fps = float(info["rate"] or info["fps"])
@@ -130,7 +146,8 @@ def plan(prev: Path, sections: list[tuple[Path, float, float | None]], original:
         raise SpliceMismatch(f"{prev.name} is {length:.1f} s long and {original.name} {want:.1f} s: it is not a whole "
                              f"restore of {original.name}")
     out = []
-    for path, begins, until in sections:
+    for path, begins, until, *more in sections:
+        start = more[0] if more and more[0] is not None else begins
         p = stream(Path(path))
         rate = float(p["rate"] or p["fps"])
         if (p["width"], p["height"]) != (info["width"], info["height"]):
@@ -143,13 +160,25 @@ def plan(prev: Path, sections: list[tuple[Path, float, float | None]], original:
         at = frame_index(original, begins, fps, orig)
         if at is None or at >= info["nb_frames"]:
             raise SpliceMismatch(f"the part from {clock(begins)} starts after the end of {prev.name}")
+        seam = at if start <= begins else frame_index(original, start, fps, orig)
+        seam = info["nb_frames"] if seam is None else max(at, seam)
+        have = min(at + p["nb_frames"], info["nb_frames"])
         stop = None if until is None else frame_index(original, until, fps, orig)
-        stop = info["nb_frames"] if stop is None else min(stop, info["nb_frames"])
-        out.append((at, max(0, min(p["nb_frames"], stop - at)), Path(path)))
+        stop = have if stop is None else min(stop, have)
+        seam = min(seam, stop)
+        lo = max(at, seam - round(fade * fps)) if seam > 0 else seam
+        hi = stop
+        if until is not None and fade and stop < info["nb_frames"]:
+            tail = frame_index(original, until + min(fade, cut_margin(fade) / 2), fps, orig)
+            hi = min(stop + round(fade * fps), have, info["nb_frames"] if tail is None else tail)
+        out.append((at, lo, seam, stop, max(stop, hi), Path(path)))
     out.sort(key=lambda r: r[0])
-    for (a, n, _), (b, _, _) in zip(out, out[1:]):
-        if b < a + n:
-            raise SpliceMismatch(f"the parts at {clock(a / fps)} and {clock(b / fps)} overlap")
+    for k in range(len(out) - 1):
+        (at, lo, a, e, hi, path), nxt = out[k], out[k + 1]
+        if nxt[0] < e:
+            raise SpliceMismatch(f"the parts at {clock(a / fps)} and {clock(nxt[2] / fps)} overlap")
+        out[k] = (at, lo, a, e, min(hi, nxt[0]), path)
+        out[k + 1] = (nxt[0], max(nxt[1], out[k][4]), *nxt[2:])
     return info, out
 
 
@@ -175,22 +204,30 @@ def _tail(err) -> str:
     return err.read().decode(errors="replace")[-1000:].strip()
 
 
-def _note(info: dict, parts: list[tuple[int, int, Path]], fps: float) -> str:
-    made = stream(parts[0][2])["comment"] if parts else ""
+def _note(info: dict, parts: list[tuple[int, int, int, int, int, Path]], fps: float) -> str:
+    made = stream(parts[0][5])["comment"] if parts else ""
     made = made[len("restored with "):] if made.startswith("restored with ") else made
-    spans = ", ".join(f"{clock(a / fps)}-{clock((a + n) / fps)}" for a, n, _ in parts)
+    spans = ", ".join(f"{clock(a / fps)}-{clock(e / fps)}" for _, _, a, e, _, _ in parts)
     note = f"{spans} restored again" + (f" with {made}" if made else "")
     return "; ".join(t for t in (info["comment"], note) if t)
 
 
-def splice(prev: Path, sections: list[tuple[Path, float, float | None]], dst: Path, original: Path, ffmpeg: str = "ffmpeg",
-           bitrate: int | None = None, subtitles: Path | None = None, progress=None) -> tuple[int, int]:
+def _blend(a: memoryview, b: memoryview, w: float):
+    import numpy as np
+
+    k = int(round(w * 256))
+    x, y = np.frombuffer(a, np.uint8).astype(np.uint16), np.frombuffer(b, np.uint8).astype(np.uint16)
+    return ((x * (256 - k) + y * k + 128) >> 8).astype(np.uint8)
+
+
+def splice(prev: Path, sections: list[tuple], dst: Path, original: Path, ffmpeg: str = "ffmpeg", bitrate: int | None = None,
+           subtitles: Path | None = None, progress=None, fade: float | None = None) -> tuple[int, int]:
     from kukkiri.mux import LiveMuxer, fragment_idr_period
     from kukkiri.patch import colour_tags
     from kukkiri.video_io import encoder_args, frame_rate_mode
 
     prev, dst = Path(prev), Path(dst)
-    info, parts = plan(prev, sections, original)
+    info, parts = plan(prev, sections, original, fade_s() if fade is None else fade)
     w, h, n_prev = info["width"], info["height"], info["nb_frames"]
     fps = float(info["rate"] or info["fps"])
     if not n_prev:
@@ -217,30 +254,37 @@ def splice(prev: Path, sections: list[tuple[Path, float, float | None]], dst: Pa
     view, part_view = memoryview(buf), memoryview(part_buf)
     procs: list[subprocess.Popen] = []
     cur = None
-    replaced = 0
+    replaced = read = 0
+    want = sum(hi - at for at, _, _, _, hi, _ in parts)
     try:
         procs.append(subprocess.Popen(enc, stdin=subprocess.PIPE, stdout=mux.stdin, stderr=errs[0]))
         procs.append(subprocess.Popen(_reader(prev, ffmpeg), stdout=subprocess.PIPE, stderr=errs[1], bufsize=0))
-        todo, i, end = list(parts), 0, 0
+        todo, i, (lo, a, e, hi), ups, downs = list(parts), 0, (0, 0, 0, 0), [], []
         while _fill(procs[1].stdout, view):
             if cur is None and todo and i == todo[0][0]:
-                a, n, path = todo.pop(0)
+                _, lo, a, e, hi, path = todo.pop(0)
+                ups, downs = ramp(a - lo), ramp(hi - e)
                 errs[2].seek(0)
                 errs[2].truncate()
                 cur = subprocess.Popen(_reader(path, ffmpeg), stdout=subprocess.PIPE, stderr=errs[2], bufsize=0)
-                end = a + n
             frame = view
             if cur is not None:
-                if i < end and _fill(cur.stdout, part_view):
-                    frame = part_view
-                    replaced += 1
+                if i < hi and _fill(cur.stdout, part_view):
+                    read += 1
+                    if a <= i < e:
+                        frame = part_view
+                        replaced += 1
+                    elif lo <= i < a:
+                        frame = _blend(view, part_view, ups[i - lo])
+                    elif e <= i < hi:
+                        frame = _blend(view, part_view, 1 - downs[i - e])
                 else:
                     cur.kill()
                     cur.wait()
                     cur = None
             procs[0].stdin.write(frame)
             i += 1
-            if cur is not None and i >= end:
+            if cur is not None and i >= hi:
                 cur.kill()
                 cur.wait()
                 cur = None
@@ -250,8 +294,8 @@ def splice(prev: Path, sections: list[tuple[Path, float, float | None]], dst: Pa
             raise FFmpegError(f"could not read {prev.name}: {_tail(errs[1])}")
         if i != n_prev:
             raise SpliceMismatch(f"{prev.name} gave {i} frames where it holds {n_prev}")
-        if replaced != sum(n for _, n, _ in parts):
-            raise SpliceMismatch(f"the restored parts gave {replaced} frames where they hold {sum(n for _, n, _ in parts)}"
+        if read != want:
+            raise SpliceMismatch(f"the restored parts gave {read} frames where they hold {want}"
                                  + (f": {_tail(errs[2])}" if _tail(errs[2]) else ""))
         procs[0].stdin.close()
         if procs[0].wait() != 0:

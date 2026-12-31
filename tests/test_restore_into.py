@@ -58,12 +58,12 @@ def test_restore_into_merges_near_parts_and_keeps_audio_and_subtitles(tmp_path, 
     out = _frames(dst)
     assert len(out) == 360 and (_index(out) == np.arange(360) % 256).all()
     want = np.zeros(360, bool)
-    want[45:120] = want[270:315] = True
+    want[62:124] = want[266:319] = True
     assert (_marked(out) == want).all()
     kinds = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=codec_type", "-of", "csv=p=0", str(dst)],
                            capture_output=True, text=True, check=True).stdout.split()
     assert kinds == ["video", "audio", "subtitle"]
-    assert "0:01.5-0:04.0, 0:09.0-0:10.5 restored again with kukkiri 0, kiyo-v4, sensitivity high" in splice.stream(dst)["comment"]
+    assert "0:02.2-0:04.0, 0:09.0-0:10.5 restored again with kukkiri 0, kiyo-v4, sensitivity high" in splice.stream(dst)["comment"]
 
 
 def test_a_part_to_the_end(tmp_path, monkeypatch, no_gpu):
@@ -72,7 +72,7 @@ def test_a_part_to_the_end(tmp_path, monkeypatch, no_gpu):
     monkeypatch.setattr(rm, "remaster", _fake_remaster([]))
     assert cli._restore_into(src, tmp_path / "out.mp4", _args(tmp_path, prev, "4.6")) == 0
     out = _frames(tmp_path / "out.mp4")
-    assert len(out) == 180 and np.flatnonzero(_marked(out)).tolist() == list(range(135, 180))
+    assert len(out) == 180 and np.flatnonzero(_marked(out)).tolist() == list(range(134, 180))
 
 
 def test_a_part_past_the_end_is_refused(tmp_path, monkeypatch, no_gpu):
